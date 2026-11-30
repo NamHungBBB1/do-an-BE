@@ -2,11 +2,17 @@ package com.doan.game;
 
 import com.doan.game.entity.Account;
 import com.doan.game.entity.AccountRole;
+import com.doan.game.entity.VoiceClip;
 import com.doan.game.enums.Role;
 import com.doan.game.enums.VoiceClipStatus;
 import com.doan.game.repository.AccountRepository;
 import com.doan.game.repository.AccountRoleRepository;
+import com.doan.game.repository.ChapterDraftRepository;
+import com.doan.game.repository.ChapterRepository;
+import com.doan.game.repository.GameReleaseRepository;
+import com.doan.game.repository.ReleaseChapterRepository;
 import com.doan.game.repository.VoiceClipRepository;
+import com.doan.game.service.impl.VoiceKeys;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -19,9 +25,12 @@ import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.RequestPostProcessor;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.time.Instant;
+import java.util.HexFormat;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
@@ -48,6 +57,11 @@ class VoiceRenderFlowTest {
     @Autowired AccountRoleRepository accountRoleRepo;
     @Autowired VoiceClipRepository clipRepo;
     @Autowired ObjectMapper om;
+    @Autowired VoiceKeys voiceKeys;
+    @Autowired ReleaseChapterRepository releaseChapterRepo;
+    @Autowired GameReleaseRepository releaseRepo;
+    @Autowired ChapterDraftRepository draftRepo;
+    @Autowired ChapterRepository chapterRepo;
 
     private static String chapter(String meLine) {
         return """
@@ -160,6 +174,194 @@ class VoiceRenderFlowTest {
         mvc.perform(post("/api/studio/chapters/CH09/voice").with(editor))
                 .andExpect(jsonPath("$.result.alreadyPending").value(1))
                 .andExpect(jsonPath("$.result.dispatched").value(false));
+    }
+
+    /** Bản thu tải lên theo cảnh (spec build/spec-tai-len-giong-theo-canh-2026-11-30.md mục 4, ca 1–4, 6). */
+    @Test
+    void uploadedRecordingPerScene() throws Exception {
+        RequestPostProcessor editor = as(Role.GAME_EDITOR, "SCOPE_GAME_EDITOR");
+        // Chữ riêng của test này: khoá giọng máy không trùng test khác (cùng một H2), không để lại việc PENDING.
+        String base = """
+                {"id":"chapter-9","title":"Ban thu","version":"1.0.0","initialStats":{"SAVING":50},
+                 "scenes":[
+                   {"id":"s1","type":"dialogue","speakerId":"ME","text":"Mẹ thu âm 500.000đ cho FinTeen.","nextSceneId":"s2"},
+                   {"id":"s2","type":"dialogue","speakerId":"AN","text":"An dùng giọng máy cho FinTeen.","nextSceneId":"end"},
+                   {"id":"end","type":"ending"}
+                 ],
+                 "endingRules":{"priorityOrder":["x"],"endings":[]}}
+                """;
+        VoiceKeys.Line machine = voiceKeys.lineOf(om.readTree(base).path("scenes").get(0));
+        doneClip(machine);
+        doneClip(voiceKeys.lineOf(om.readTree(base).path("scenes").get(1)));
+        mvc.perform(put("/api/studio/chapters/CH09/draft").with(editor).contentType(MediaType.APPLICATION_JSON).content(base))
+                .andExpect(status().isOk());
+        byte[] mp3 = uniqueMp3();
+        String h = sha20(mp3);
+        String url = "/api/studio/chapters/CH09/voice/files";
+
+        // 6: không phải mp3 / quá 5 MB → 6008; Reviewer → 403; cảnh không có ("khong-co") / không phải câu thoại ("end") → 400
+        mvc.perform(multipart(url).file(new MockMultipartFile("file", "x.mp3", "audio/mpeg", "<html>".getBytes()))
+                        .param("sceneId", "s1").with(editor))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value(6008));
+        byte[] big = new byte[5 * 1024 * 1024 + 1];
+        big[0] = 'I'; big[1] = 'D'; big[2] = '3';
+        mvc.perform(multipart(url).file(new MockMultipartFile("file", "x.mp3", "audio/mpeg", big)).param("sceneId", "s1").with(editor))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value(6008));
+        mvc.perform(multipart(url).file(new MockMultipartFile("file", "x.mp3", "audio/mpeg", mp3)).param("sceneId", "s1")
+                        .with(as(Role.GAME_REVIEWER, "SCOPE_GAME_REVIEWER")))
+                .andExpect(status().isForbidden());
+        for (String bad : new String[]{"khong-co", "end"}) {
+            mvc.perform(multipart(url).file(new MockMultipartFile("file", "x.mp3", "audio/mpeg", mp3)).param("sceneId", bad).with(editor))
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value(1001));
+        }
+        mvc.perform(multipart(url).file(new MockMultipartFile("file", "x.mp3", "audio/mpeg", mp3)).with(editor))
+                .andExpect(status().isBadRequest());
+        assertThat(clipRepo.findByClipKey(h)).isEmpty();
+        Path stored = Path.of(System.getProperty("java.io.tmpdir"), "finteen-voice-test", "v", h + ".mp3");
+        assertThat(stored).as("bị từ chối thì không ghi tệp").doesNotExist();
+
+        // 1: tải hợp lệ → tệp + dòng DONE; tải lại đúng tệp → cùng h, không thêm dòng
+        mvc.perform(multipart(url).file(new MockMultipartFile("file", "x.mp3", "audio/mpeg", mp3)).param("sceneId", "s1")
+                        .param("seconds", "2.5").with(editor))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.voice").value("file:" + h))
+                .andExpect(jsonPath("$.result.key").value(h))
+                .andExpect(jsonPath("$.result.url").value("{{ASSET_BASE}}/v/" + h + ".mp3"));
+        assertThat(Files.readAllBytes(stored)).isEqualTo(mp3);
+        var clip = clipRepo.findByClipKey(h).orElseThrow();
+        assertThat(clip.getStatus()).isEqualTo(VoiceClipStatus.DONE);
+        assertThat(clip.getProfile()).isEqualTo("file");
+        assertThat(clip.getReadText()).isEqualTo("Mẹ thu âm 500.000 đồng cho FinTeen.");
+        long rows = clipRepo.count();
+        mvc.perform(multipart(url).file(new MockMultipartFile("file", "x.mp3", "audio/mpeg", mp3)).param("sceneId", "s1").with(editor))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.result.key").value(h));
+        assertThat(clipRepo.count()).isEqualTo(rows);
+
+        // 2: cảnh ghi file:h → voiceUrl trỏ bản thu, nguồn UPLOAD
+        String withFile = base.replace("\"speakerId\":\"ME\",", "\"speakerId\":\"ME\",\"voice\":\"file:" + h + "\",");
+        mvc.perform(put("/api/studio/chapters/CH09/draft").with(editor).contentType(MediaType.APPLICATION_JSON).content(withFile))
+                .andExpect(status().isOk());
+        mvc.perform(get("/api/studio/chapters/CH09/draft").with(editor))
+                .andExpect(jsonPath("$.result.content.scenes[0].voiceUrl").value(org.hamcrest.Matchers.endsWith("/v/" + h + ".mp3")));
+        mvc.perform(get("/api/studio/chapters/CH09/voice").with(editor))
+                .andExpect(jsonPath("$.result.items[0].status").value("READY"))
+                .andExpect(jsonPath("$.result.items[0].source").value("UPLOAD"))
+                .andExpect(jsonPath("$.result.items[0].textChanged").value(false))
+                .andExpect(jsonPath("$.result.items[1].source").value("GENERATED"));
+
+        // 3: sửa chữ câu đang dùng bản thu → voiceUrl giữ nguyên, textChanged = true
+        mvc.perform(put("/api/studio/chapters/CH09/draft").with(editor).contentType(MediaType.APPLICATION_JSON)
+                        .content(withFile.replace("500.000đ", "600.000đ")))
+                .andExpect(status().isOk());
+        mvc.perform(get("/api/studio/chapters/CH09/draft").with(editor))
+                .andExpect(jsonPath("$.result.content.scenes[0].voiceUrl").value(org.hamcrest.Matchers.endsWith("/v/" + h + ".mp3")));
+        mvc.perform(get("/api/studio/chapters/CH09/voice").with(editor))
+                .andExpect(jsonPath("$.result.items[0].textChanged").value(true));
+
+        // Cùng tệp dùng cho cảnh khác (s2): chưa tải cho s2 → không báo lệch sai; tải cho s2 (lần sau thắng) rồi sửa chữ s2 → lệch;
+        // tải lại đúng tệp cho s2 → hết lệch.
+        String bothFile = withFile.replace("\"speakerId\":\"AN\",", "\"speakerId\":\"AN\",\"voice\":\"file:" + h + "\",");
+        mvc.perform(put("/api/studio/chapters/CH09/draft").with(editor).contentType(MediaType.APPLICATION_JSON).content(bothFile))
+                .andExpect(status().isOk());
+        mvc.perform(get("/api/studio/chapters/CH09/voice").with(editor))
+                .andExpect(jsonPath("$.result.items[1].sceneId").value("s2"))
+                .andExpect(jsonPath("$.result.items[1].source").value("UPLOAD"))
+                .andExpect(jsonPath("$.result.items[1].textChanged").value(false));
+        mvc.perform(multipart(url).file(new MockMultipartFile("file", "x.mp3", "audio/mpeg", mp3)).param("sceneId", "s2").with(editor))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.result.key").value(h));
+        assertThat(clipRepo.count()).isEqualTo(rows);
+        String bothEdited = bothFile.replace("An dùng giọng máy", "An đã sửa câu");
+        mvc.perform(put("/api/studio/chapters/CH09/draft").with(editor).contentType(MediaType.APPLICATION_JSON).content(bothEdited))
+                .andExpect(status().isOk());
+        mvc.perform(get("/api/studio/chapters/CH09/voice").with(editor))
+                .andExpect(jsonPath("$.result.items[0].textChanged").value(false))
+                .andExpect(jsonPath("$.result.items[1].textChanged").value(true));
+        mvc.perform(multipart(url).file(new MockMultipartFile("file", "x.mp3", "audio/mpeg", mp3)).param("sceneId", "s2").with(editor))
+                .andExpect(status().isOk());
+        mvc.perform(get("/api/studio/chapters/CH09/voice").with(editor))
+                .andExpect(jsonPath("$.result.items[1].textChanged").value(false));
+
+        // 4: "Sinh giọng" không xếp câu file, kể cả khi tệp thiếu (file:<h lạ> → MISSING nhưng không vào hàng đợi)
+        String missing = "abcdefabcdefabcdef01";
+        mvc.perform(put("/api/studio/chapters/CH09/draft").with(editor).contentType(MediaType.APPLICATION_JSON)
+                        .content(withFile.replace(h, missing)))
+                .andExpect(status().isOk());
+        mvc.perform(get("/api/studio/chapters/CH09/voice").with(editor))
+                .andExpect(jsonPath("$.result.items[0].status").value("MISSING"))
+                .andExpect(jsonPath("$.result.items[0].source").value("UPLOAD"));
+        mvc.perform(post("/api/studio/chapters/CH09/voice").with(editor)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.queued").value(0))
+                .andExpect(jsonPath("$.result.alreadyPending").value(0));
+        assertThat(clipRepo.findByClipKey(missing)).isEmpty();
+
+        // 2 (gỡ): xoá voice → voiceUrl về tệp giọng máy của câu
+        assertThat(machine.profile()).isEqualTo("nu-luu-loat");
+        mvc.perform(put("/api/studio/chapters/CH09/draft").with(editor).contentType(MediaType.APPLICATION_JSON).content(base))
+                .andExpect(status().isOk());
+        mvc.perform(get("/api/studio/chapters/CH09/draft").with(editor))
+                .andExpect(jsonPath("$.result.content.scenes[0].voiceUrl")
+                        .value(org.hamcrest.Matchers.endsWith("/v/" + machine.key() + ".mp3")));
+
+        // 6: file: sai khuôn → câu không có giọng, không 500
+        mvc.perform(put("/api/studio/chapters/CH09/draft").with(editor).contentType(MediaType.APPLICATION_JSON)
+                        .content(withFile.replace("file:" + h, "file:KHONG-HOP-LE")))
+                .andExpect(status().isOk());
+        mvc.perform(get("/api/studio/chapters/CH09/draft").with(editor))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.content.scenes[0].voiceUrl").doesNotExist());
+        mvc.perform(get("/api/studio/chapters/CH09/voice").with(editor))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.lines").value(1));   // chỉ còn s2 (= s4)
+    }
+
+    /** Ca 5: phát hành chương cá nhân hoá có câu file → voiceReady chứa h, bản công khai có voiceUrl tới bản thu. */
+    @Test
+    void personalizedReleaseFreezesUploadedRecording() throws Exception {
+        RequestPostProcessor editor = as(Role.ADMIN, "SCOPE_ADMIN");
+        String ch = """
+                {"id":"chapter-1","title":"Ca nhan hoa","version":"2.0.0","initialStats":{"SAVING":50},
+                 "personalization":{"tokens":{"item":{"default":"chiếc tai nghe","interest:SPORT":"đôi giày"}}},
+                 "scenes":[
+                   {"id":"s1","type":"dialogue","speakerId":"AN","text":"Mình muốn {{item}} quá!"%s,"nextSceneId":"end"},
+                   {"id":"end","type":"ending"}
+                 ],
+                 "endingRules":{"priorityOrder":["x"],"endings":[]}}
+                """;
+        mvc.perform(put("/api/studio/chapters/CH01/draft").with(editor).contentType(MediaType.APPLICATION_JSON)
+                .content(ch.formatted(""))).andExpect(status().isOk());
+        byte[] mp3 = uniqueMp3();
+        String h = sha20(mp3);
+        mvc.perform(multipart("/api/studio/chapters/CH01/voice/files").file(new MockMultipartFile("file", "x.mp3", "audio/mpeg", mp3))
+                .param("sceneId", "s1").with(editor)).andExpect(status().isOk());
+        var repos = new ContentTestSupport.Repos(releaseChapterRepo, releaseRepo, draftRepo, chapterRepo);
+        String v = ContentTestSupport.publishFresh(mvc, editor, repos,
+                java.util.Map.of("CH01", ch.formatted(",\"voice\":\"file:" + h + "\"")), "ban thu");
+        JsonNode frozen = om.readTree(releaseChapterRepo.findAll().get(0).getContent());
+        assertThat(VoiceKeys.frozenReady(frozen)).as("personalization.voiceReady").contains(h);
+        mvc.perform(get("/api/content/releases/" + v + "/chapters/CH01"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.scenes[0].voiceUrl").value(org.hamcrest.Matchers.endsWith("/v/" + h + ".mp3")));
+    }
+
+    /** Giọng máy đã có (chỉ dòng DB — readyKeys không đọc đĩa). */
+    private void doneClip(VoiceKeys.Line l) {
+        VoiceClip c = clipRepo.findByClipKey(l.key()).orElseGet(VoiceClip::new);
+        c.setClipKey(l.key());
+        c.setProfile(l.profile());
+        c.setReadText(l.readText());
+        c.setStatus(VoiceClipStatus.DONE);
+        c.setPath("v/" + l.key() + ".mp3");
+        c.setRequestedAt(Instant.now());
+        c.setDoneAt(Instant.now());
+        clipRepo.save(c);
+    }
+
+    private static byte[] uniqueMp3() {
+        return ("ID3" + System.nanoTime()).getBytes(StandardCharsets.US_ASCII);
+    }
+
+    private static String sha20(byte[] b) throws Exception {
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(b)).substring(0, 20);
     }
 
     @Test

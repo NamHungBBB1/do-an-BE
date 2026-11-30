@@ -24,6 +24,12 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import org.springframework.http.MediaType;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.io.IOException;
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.UUID;
 import com.doan.game.DTO.response.VoiceSuggestResponse;
@@ -83,6 +89,20 @@ public class StudioController {
     public ApiResponse<VoiceRenderService.EnqueueResult> renderVoice(@AuthenticationPrincipal Jwt jwt,
                                                                       @PathVariable String code) {
         return ApiResponse.ok(voiceRenderService.enqueue(currentAccountId(jwt), code.trim().toUpperCase()));
+    }
+
+    /**
+     * Tải bản thu (mp3 ≤ 5 MB) cho một câu thoại của nháp mới nhất. Trả {@code voice} để FE ghi vào cảnh rồi lưu nháp — BE không
+     * tự sửa nháp. Tải lại đúng tệp cũ → cùng kết quả. ADMIN / GAME_EDITOR.
+     */
+    @PostMapping(value = "/chapters/{code}/voice/files", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ApiResponse<VoiceRenderService.UploadedVoice> uploadVoice(@AuthenticationPrincipal Jwt jwt, @PathVariable String code,
+                                                                     @RequestParam("file") MultipartFile file,
+                                                                     @RequestParam("sceneId") String sceneId,
+                                                                     @RequestParam(value = "seconds", required = false)
+                                                                     BigDecimal seconds) throws IOException {
+        return ApiResponse.ok(voiceRenderService.upload(currentAccountId(jwt), code.trim().toUpperCase(), sceneId,
+                file.getBytes(), seconds));
     }
 
     /** Trạng thái nháp mới nhất của mọi chương (không kèm nội dung). */

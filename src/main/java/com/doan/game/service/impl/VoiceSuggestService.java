@@ -72,13 +72,15 @@ public class VoiceSuggestService {
         throw new AppException(ErrorCode.AI_UNAVAILABLE);
     }
 
-    /** Câu thoại có người nói (cảnh có text + speaker / speakerId, không tắt giọng, chưa chốt spokenText) — sceneId → chữ. */
+    /** Câu thoại có người nói (cảnh có text + speaker / speakerId, không tắt giọng, không dùng bản thu, chưa chốt spokenText) — sceneId → chữ. */
     static Map<String, String> voiceLines(JsonNode content) {
         Map<String, String> lines = new LinkedHashMap<>();
         for (JsonNode s : content.path("scenes")) {
             String text = s.path("text").asText("").trim();
             boolean speaker = !s.path("speaker").asText("").isBlank() || !s.path("speakerId").asText("").isBlank();
-            if (!text.isEmpty() && speaker && !"off".equals(s.path("voice").asText()) && !s.hasNonNull("spokenText")) {
+            String voice = s.path("voice").asText();
+            if (!text.isEmpty() && speaker && !"off".equals(voice) && !voice.startsWith(VoiceKeys.FILE_PREFIX)
+                    && !s.hasNonNull("spokenText")) {
                 lines.put(s.path("id").asText(), text);
             }
         }

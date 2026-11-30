@@ -695,6 +695,43 @@ class ArchiveFlowTest {
         }
     }
 
+    /** Bản thu tải lên (30/11) đã lưu trữ → câu thiếu giọng (không gắn voiceUrl); tải lại đúng tệp → về đếm, có giọng lại. */
+    @Test
+    void archivedUploadedRecordingIsMissingUntilUploadedAgain() throws Exception {
+        file("a", 0);
+        publishFresh(SHARED);
+        String content = """
+                {"id":"chapter","title":"Chương 2","scenes":[
+                  {"id":"intro","type":"dialogue","background":"{{ASSET_BASE}}/%s","speakerId":"AN","text":"Bản thu lưu trữ"%s,"nextSceneId":"end"},
+                  {"id":"end","type":"ending"}]}
+                """;
+        mvc.perform(put("/api/studio/chapters/CH02/draft").with(admin).contentType(MediaType.APPLICATION_JSON)
+                .content(content.formatted(SHARED, ""))).andExpect(status().isOk());
+        byte[] mp3 = ("ID3" + System.nanoTime()).getBytes(StandardCharsets.US_ASCII);
+        String key = result(mvc.perform(multipart("/api/studio/chapters/CH02/voice/files")
+                .file(new MockMultipartFile("file", "x.mp3", "audio/mpeg", mp3)).param("sceneId", "intro").with(admin))
+                .andExpect(status().isOk())).path("key").asText();
+        String voice = "v/" + key + ".mp3";
+        String withFile = content.formatted(SHARED, ",\"voice\":\"file:" + key + "\"");
+        try {
+            seed(ArchiveKind.AUDIO, voice, ArchiveState.ARCHIVED, null);
+            mvc.perform(put("/api/studio/chapters/CH02/draft").with(admin).contentType(MediaType.APPLICATION_JSON)
+                    .content(withFile)).andExpect(status().isOk());
+            assertThat(latestDraft("CH02")).as("không gắn voiceUrl tới bản thu đã lưu trữ").doesNotContain(voice);
+            mvc.perform(get("/api/studio/chapters/CH02/voice").with(admin))
+                    .andExpect(jsonPath("$.result.items[0].status").value("MISSING"));
+            mvc.perform(multipart("/api/studio/chapters/CH02/voice/files")
+                    .file(new MockMultipartFile("file", "x.mp3", "audio/mpeg", mp3)).param("sceneId", "intro").with(admin))
+                    .andExpect(status().isOk());
+            assertThat(item(voice).getState()).isEqualTo(ArchiveState.COUNTING);
+            mvc.perform(put("/api/studio/chapters/CH02/draft").with(admin).contentType(MediaType.APPLICATION_JSON)
+                    .content(withFile)).andExpect(status().isOk());
+            assertThat(latestDraft("CH02")).contains(voice);
+        } finally {
+            clipRepo.findByClipKey(key).ifPresent(clipRepo::delete);
+        }
+    }
+
     /** Claim: tệp tới hạn vừa mất trên đĩa vừa được dùng lại → như job (RESTORING), không xoá dòng, không phát việc. */
     @Test
     void claimMarksMissingInUseFileInsteadOfDeletingRow() throws Exception {
