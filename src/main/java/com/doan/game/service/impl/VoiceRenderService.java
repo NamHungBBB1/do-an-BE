@@ -200,7 +200,8 @@ public class VoiceRenderService {
             VoiceClip c = clips.get(l.key());
             boolean upload = VoiceKeys.FILE_PROFILE.equals(l.profile());
             String st = ready.contains(l.key()) ? "READY" : c == null || upload ? "MISSING" : c.getStatus().name();
-            boolean textChanged = upload && c != null && !java.util.Objects.equals(c.getReadText(), rawText.get(l.sceneId()));
+            boolean textChanged = upload && c != null && code.equals(c.getChapterCode()) && l.sceneId().equals(c.getSceneId())
+                    && !java.util.Objects.equals(c.getReadText(), rawText.get(l.sceneId()));
             items.add(new LineStatus(l.sceneId(), l.speakerId(), l.profile(), l.readText(), l.key(), st,
                     "FAILED".equals(st) ? c.getError() : null, upload ? "UPLOAD" : "GENERATED", textChanged));
         }
@@ -295,14 +296,23 @@ public class VoiceRenderService {
         String path = "v/" + key + ".mp3";
         writeOnce(path, mp3);
         archivePolicy.onFileRewritten(ArchiveKind.AUDIO, path);
-        if (clipRepo.findByClipKey(key).isEmpty()) {
+        // shortcut: hai request cùng tệp mới cùng lúc → UNIQUE(clip_key) cho request sau lỗi 500; hiếm, tải lại là xong.
+        VoiceClip existing = clipRepo.findByClipKey(key).orElse(null);
+        if (existing != null && VoiceKeys.FILE_PROFILE.equals(existing.getProfile())) {
+            // Lần tải sau thắng: textChanged so với cảnh vừa tải.
+            existing.setReadText(readText);
+            existing.setChapterCode(code);
+            existing.setSceneId(sceneId);
+            clipRepo.save(existing);
+        } else if (existing == null) {
             Instant now = Instant.now(clock);
             VoiceClip c = new VoiceClip();
             c.setClipKey(key);
             c.setProfile(VoiceKeys.FILE_PROFILE);
             c.setStatus(VoiceClipStatus.DONE);
             c.setPath(path);
-            c.setSeconds(seconds);
+            // seconds do FE gửi: ngoài khoảng cột numeric(7,2) thì bỏ, không để lỗi DB.
+            c.setSeconds(seconds != null && seconds.signum() >= 0 && seconds.compareTo(BigDecimal.valueOf(3600)) < 0 ? seconds : null);
             c.setReadText(readText);
             c.setChapterCode(code);
             c.setSceneId(sceneId);
@@ -457,7 +467,8 @@ public class VoiceRenderService {
             }
             Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE);
         } catch (IOException e) {
-            throw new AppException(ErrorCode.UNCATEGORIZED, "không ghi được tệp kho: " + e.getMessage());
+            log.error("Không ghi được tệp kho {}", target, e);
+            throw new AppException(ErrorCode.UNCATEGORIZED, "không lưu được tệp, thử lại sau");
         }
     }
 }
