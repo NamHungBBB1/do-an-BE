@@ -44,6 +44,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -71,8 +72,13 @@ public class VoiceRenderService {
     private static final Pattern KEY = Pattern.compile("^[0-9a-f]{20}$");
     private static final int MAX_MP3_BYTES = 5 * 1024 * 1024;
 
+    /** source: UPLOAD (bản thu tải lên) / GENERATED (giọng máy). textChanged: bản thu nhưng chữ đọc đã khác lúc tải lên. */
     public record LineStatus(String sceneId, String speakerId, String profile, String readText, String key, String status,
-                             String error) {
+                             String error, String source, boolean textChanged) {
+    }
+
+    /** Kết quả tải bản thu: FE ghi {@code voice} vào cảnh rồi lưu nháp như mọi lần sửa khác. */
+    public record UploadedVoice(String voice, String key, String url) {
     }
 
     public record ChapterVoice(String code, int lines, long ready, long missing, long pending, long failed,
@@ -186,12 +192,17 @@ public class VoiceRenderService {
         Set<String> ready = keys.readyKeys(content);
         Map<String, VoiceClip> clips = clipRepo.findByClipKeyIn(lines.stream().map(VoiceKeys.Line::key).toList()).stream()
                 .collect(Collectors.toMap(VoiceClip::getClipKey, Function.identity()));
+        // Chữ đọc của cảnh gốc (chưa ghép cá nhân hoá) — so với chữ lưu lúc tải bản thu, cùng là bản gốc.
+        Map<String, String> rawText = new LinkedHashMap<>();
+        content.path("scenes").forEach(s -> rawText.putIfAbsent(s.path("id").asText(""), VoiceKeys.readTextOf(s)));
         List<LineStatus> items = new ArrayList<>();
         for (VoiceKeys.Line l : lines) {
             VoiceClip c = clips.get(l.key());
-            String st = ready.contains(l.key()) ? "READY" : c == null ? "MISSING" : c.getStatus().name();
+            boolean upload = VoiceKeys.FILE_PROFILE.equals(l.profile());
+            String st = ready.contains(l.key()) ? "READY" : c == null || upload ? "MISSING" : c.getStatus().name();
+            boolean textChanged = upload && c != null && !java.util.Objects.equals(c.getReadText(), rawText.get(l.sceneId()));
             items.add(new LineStatus(l.sceneId(), l.speakerId(), l.profile(), l.readText(), l.key(), st,
-                    "FAILED".equals(st) ? c.getError() : null));
+                    "FAILED".equals(st) ? c.getError() : null, upload ? "UPLOAD" : "GENERATED", textChanged));
         }
         return new ChapterVoice(code, items.size(), count(items, "READY"), count(items, "MISSING"),
                 count(items, "PENDING"), count(items, "FAILED"), items);
@@ -204,16 +215,13 @@ public class VoiceRenderService {
     /** Xếp PENDING cho mọi câu chưa có tệp (MISSING, FAILED) của nháp mới nhất rồi gọi GitHub Actions. Câu đã có khoá DONE bỏ qua. */
     @Transactional
     public EnqueueResult enqueue(UUID callerId, String code) {
-        if (!(roleRepo.existsByAccount_IdAndRole(callerId, Role.ADMIN)
-                || roleRepo.existsByAccount_IdAndRole(callerId, Role.GAME_EDITOR))) {
-            throw new AppException(ErrorCode.FORBIDDEN, "cần vai ADMIN hoặc GAME_EDITOR");
-        }
+        requireEditor(callerId);
         JsonNode content = latestDraft(code);
         Set<String> ready = keys.readyKeys(content);
-        // Nhiều cảnh cùng một câu + cùng giọng → một khoá, sinh một lần.
+        // Nhiều cảnh cùng một câu + cùng giọng → một khoá, sinh một lần. Bản thu tải lên không bao giờ giao máy sinh.
         Map<String, VoiceKeys.Line> todo = new LinkedHashMap<>();
         for (VoiceKeys.Line l : keys.lines(content)) {
-            if (!ready.contains(l.key())) {
+            if (!ready.contains(l.key()) && !VoiceKeys.FILE_PROFILE.equals(l.profile())) {
                 todo.putIfAbsent(l.key(), l);
             }
         }
@@ -249,6 +257,62 @@ public class VoiceRenderService {
         boolean dispatched = "ok".equals(note);
         log.info("Sinh giọng {}: xếp {} câu, {} câu đang chờ, {} câu đã có; dispatch {}", code, queued, pending, ready.size(), note);
         return new EnqueueResult(queued, pending, ready.size(), dispatched, note);
+    }
+
+    private void requireEditor(UUID callerId) {
+        if (!(roleRepo.existsByAccount_IdAndRole(callerId, Role.ADMIN)
+                || roleRepo.existsByAccount_IdAndRole(callerId, Role.GAME_EDITOR))) {
+            throw new AppException(ErrorCode.FORBIDDEN, "cần vai ADMIN hoặc GAME_EDITOR");
+        }
+    }
+
+    /**
+     * Editor tải bản thu cho một câu (spec build/spec-tai-len-giong-theo-canh-2026-11-30.md): tệp v/&lt;h&gt;.mp3, h = sha256(byte)[:20],
+     * một dòng VoiceClip DONE mỗi tệp (tải lại đúng tệp → cùng h, dùng lại dòng). KHÔNG sửa nháp — FE ghi {@code voice} rồi lưu nháp.
+     */
+    @Transactional
+    public UploadedVoice upload(UUID callerId, String code, String sceneId, byte[] mp3, BigDecimal seconds) {
+        requireEditor(callerId);
+        if (mp3 == null || mp3.length < 4 || mp3.length > MAX_MP3_BYTES || !isMp3(mp3)) {
+            throw new AppException(ErrorCode.ASSET_INVALID, "tệp phải là mp3, tối đa 5 MB");
+        }
+        String readText = "";
+        for (JsonNode s : latestDraft(code).path("scenes")) {
+            if (s.path("id").asText("").equals(sceneId)) {
+                readText = VoiceKeys.readTextOf(s);
+                break;
+            }
+        }
+        if (readText.isEmpty()) {
+            throw new AppException(ErrorCode.VALIDATION_FAILED, "sceneId: không phải câu thoại có người nói trong nháp " + code);
+        }
+        String key;
+        try {
+            key = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(mp3)).substring(0, 20);
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+        String path = "v/" + key + ".mp3";
+        writeOnce(path, mp3);
+        archivePolicy.onFileRewritten(ArchiveKind.AUDIO, path);
+        if (clipRepo.findByClipKey(key).isEmpty()) {
+            Instant now = Instant.now(clock);
+            VoiceClip c = new VoiceClip();
+            c.setClipKey(key);
+            c.setProfile(VoiceKeys.FILE_PROFILE);
+            c.setStatus(VoiceClipStatus.DONE);
+            c.setPath(path);
+            c.setSeconds(seconds);
+            c.setReadText(readText);
+            c.setChapterCode(code);
+            c.setSceneId(sceneId);
+            c.setRequestedBy(accountRepo.findById(callerId).orElse(null));
+            c.setRequestedAt(now);
+            c.setDoneAt(now);
+            clipRepo.save(c);
+        }
+        log.info("Tải bản thu {} cho {}/{} ({} byte)", key, code, sceneId, mp3.length);
+        return new UploadedVoice(VoiceKeys.FILE_PREFIX + key, key, VoiceKeys.PLACEHOLDER + "/" + path);
     }
 
     /** Gọi workflow_dispatch. Không ném lỗi: việc đã nằm trong hàng đợi, chạy tay workflow (hoặc máy Hưng) vẫn lấy được. */

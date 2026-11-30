@@ -50,6 +50,24 @@ class VoiceKeysTest {
         assertThat(VoiceRenderService.isMp3("<html".getBytes())).isFalse();
     }
 
+    /** Bản thu tải lên (30/11): "file:<20 hex>" → khoá = h, không băm chữ; sai khuôn → không có giọng, không ném lỗi. */
+    @Test
+    void uploadedFileVoiceUsesItsOwnKey() throws Exception {
+        ObjectMapper om = new ObjectMapper();
+        String scene = "{\"id\":\"S1\",\"speakerId\":\"AN\",\"text\":\"Con được 500.000đ\",\"voice\":\"%s\"}";
+        VoiceKeys.Line l = keys.lineOf(om.readTree(scene.formatted("file:0123456789abcdef0123")));
+        assertThat(l.profile()).isEqualTo("file");
+        assertThat(l.key()).isEqualTo("0123456789abcdef0123");
+        assertThat(l.readText()).isEqualTo("Con được 500.000 đồng");
+        assertThat(l.url()).isEqualTo("{{ASSET_BASE}}/v/0123456789abcdef0123.mp3");
+        for (String bad : new String[]{"file:", "file:0123456789ABCDEF0123", "file:0123", "file:0123456789abcdef01234",
+                "file:../../etc/passwd0"}) {
+            assertThat(keys.lineOf(om.readTree(scene.formatted(bad)))).as(bad).isNull();
+        }
+        // không có người nói → không đọc, kể cả có bản thu
+        assertThat(keys.lineOf(om.readTree("{\"id\":\"S2\",\"text\":\"x\",\"voice\":\"file:0123456789abcdef0123\"}"))).isNull();
+    }
+
     /** Cá nhân hoá (spec 11/11): câu của mọi tổ hợp được đưa vào hàng đợi giọng — token đã thay, An nữ đọc bằng giọng nữ. */
     @Test
     void personalizedChapterListsLinesOfEveryCombo() throws Exception {

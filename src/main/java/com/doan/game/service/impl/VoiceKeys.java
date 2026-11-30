@@ -38,6 +38,10 @@ import java.util.stream.Collectors;
 public class VoiceKeys {
 
     static final String PLACEHOLDER = "{{ASSET_BASE}}";
+    /** Bản thu tải lên theo cảnh: {@code voice = "file:<20 hex>"} (h = sha256 byte tệp). */
+    public static final String FILE_PROFILE = "file";
+    static final String FILE_PREFIX = FILE_PROFILE + ":";
+    private static final Pattern FILE_KEY = Pattern.compile("^[0-9a-f]{20}$");
     private static final Pattern EMOJI = Pattern.compile(
             "[\\x{1F300}-\\x{1FAFF}\\x{2600}-\\x{27BF}\\x{1F1E6}-\\x{1F1FF}\\x{2728}\\x{2B50}\\x{FE0F}]+");
     // Python 3: \d, \s, \b của str là Unicode → Java phải bật UNICODE_CHARACTER_CLASS mới khớp.
@@ -86,11 +90,14 @@ public class VoiceKeys {
         return SPACES.matcher(t).replaceAll(" ").strip();
     }
 
-    /** null = không đọc. Ghi đè theo cảnh ("off" tắt) > giọng nhân vật > giọng mặc định. */
+    /** null = không đọc. Ghi đè theo cảnh ("off" tắt, "file:<khoá>" bản thu tải lên) > giọng nhân vật > giọng mặc định. */
     public String profileFor(JsonNode scene) {
         String v = scene.path("voice").asText("");
         if ("off".equals(v)) {
             return null;
+        }
+        if (v.startsWith(FILE_PREFIX)) {
+            return FILE_KEY.matcher(v.substring(FILE_PREFIX.length())).matches() ? FILE_PROFILE : null;
         }
         if (!v.isEmpty()) {
             return config.path("profiles").has(v) ? v : null;
@@ -113,23 +120,33 @@ public class VoiceKeys {
         }
     }
 
-    /** Câu cần đọc của một cảnh, hoặc null (không có chữ / người nói / giọng). */
-    public Line lineOf(JsonNode scene) {
+    /** Chữ đọc của một cảnh = clean(spokenText ?? text); "" nếu không phải câu có người nói. */
+    public static String readTextOf(JsonNode scene) {
         String text = scene.path("text").asText("");
-        String speaker = scene.path("speakerId").asText("");
-        if (text.isEmpty() || speaker.isEmpty()) {
-            return null;
+        if (text.isEmpty() || scene.path("speakerId").asText("").isEmpty()) {
+            return "";
         }
+        String spoken = scene.path("spokenText").asText("");
+        return clean(spoken.isBlank() ? text : spoken);
+    }
+
+    /**
+     * Câu cần đọc của một cảnh, hoặc null (không có chữ / người nói / giọng). Bản thu tải lên ({@code voice = "file:<h>"},
+     * spec build/spec-tai-len-giong-theo-canh-2026-11-30.md): khoá = h có sẵn, không băm chữ.
+     */
+    public Line lineOf(JsonNode scene) {
         String profile = profileFor(scene);
         if (profile == null) {
             return null;
         }
-        String spoken = scene.path("spokenText").asText("");
-        String readText = clean(spoken.isBlank() ? text : spoken);
+        String readText = readTextOf(scene);
         if (readText.isEmpty()) {
             return null;
         }
-        return new Line(scene.path("id").asText(""), speaker, profile, readText, key(profile, readText));
+        String key = FILE_PROFILE.equals(profile)
+                ? scene.path("voice").asText().substring(FILE_PREFIX.length())
+                : key(profile, readText);
+        return new Line(scene.path("id").asText(""), scene.path("speakerId").asText(""), profile, readText, key);
     }
 
     /**
