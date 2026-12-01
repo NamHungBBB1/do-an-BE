@@ -224,6 +224,40 @@ class AuthFlowTest {
                 .andExpect(jsonPath("$.result.accessToken").isNotEmpty());
     }
 
+    // ------------------------------------------------------------------ 7b
+    /**
+     * Tài khoản tạo bằng Google chưa có mật khẩu: OTP gửi về chính email là bằng chứng sở hữu hộp
+     * thư, nên "Quên mật khẩu" phải TẠO được dòng PASSWORD thay vì trả 3002. Credential GOOGLE vẫn
+     * giữ nguyên — sau đó vào được bằng cả hai đường.
+     */
+    @Test
+    void resetPasswordCreatesPasswordForGoogleOnlyAccount() throws Exception {
+        String email = "gg-datmk-" + System.nanoTime() + "@gmail.com";
+        price.user = new FirebaseIdTokenDecoder.FirebaseUser(
+                "uid-datmk-" + System.nanoTime(), email, "Nguyen Google", true);
+        mvc.perform(loginWithGoogle("GOOGLE", "token-that")).andExpect(status().isOk());
+
+        mvc.perform(post("/api/auth/password/forgot")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"" + email + "\"}"))
+                .andExpect(status().isOk());
+        // Chưa có mật khẩu thì mail phải nói "tạo", không phải "đặt lại".
+        assertThat(lastMail().subject()).isEqualTo("Mã tạo mật khẩu FinTeen");
+
+        mvc.perform(post("/api/auth/password/reset")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"" + email + "\",\"otp\":\"" + tokenFromMail()
+                                + "\",\"newPassword\":\"matkhaumoi123\"}"))
+                .andExpect(status().isOk());
+
+        // Đường mật khẩu vừa tạo dùng được...
+        mvc.perform(login(email, "matkhaumoi123"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.accessToken").isNotEmpty());
+        // ...và Google vẫn vào đúng tài khoản đó (không tạo tài khoản mới).
+        mvc.perform(loginWithGoogle("GOOGLE", "token-that")).andExpect(status().isOk());
+    }
+
     // ------------------------------------------------------------------ 8
     @Test
     void activeParentPlanGivesParentScope() throws Exception {
