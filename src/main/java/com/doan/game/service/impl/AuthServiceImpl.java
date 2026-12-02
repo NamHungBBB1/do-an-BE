@@ -344,7 +344,11 @@ public class AuthServiceImpl implements AuthService {
         if (isResendTooSoon(a, TokenPurpose.RESET_PASSWORD)) {
             return;
         }
-        sendResetPasswordMail(a, createOtp(a, TokenPurpose.RESET_PASSWORD));
+        // Tài khoản đăng nhập bằng Google chưa có mật khẩu: mã này dùng để TẠO mật khẩu, câu chữ
+        // trong mail phải nói đúng việc người ta sắp làm.
+        boolean hasPassword = credentialRepo
+                .findByAccount_IdAndProvider(a.getId(), AuthProvider.PASSWORD).isPresent();
+        sendResetPasswordMail(a, createOtp(a, TokenPurpose.RESET_PASSWORD), hasPassword);
     }
 
     /**
@@ -377,13 +381,30 @@ public class AuthServiceImpl implements AuthService {
         txTemplate.executeWithoutResult(status -> applyNewPassword(checked.getId(), req.newPassword()));
     }
 
+    /**
+     * Đặt mật khẩu mới sau khi đã chứng minh sở hữu hộp thư bằng OTP.
+     *
+     * <p>Tài khoản tạo bằng Google chưa có dòng PASSWORD: OTP gửi tới chính email của tài khoản
+     * cũng là bằng chứng đủ mạnh, nên TẠO dòng PASSWORD thay vì 3002. Nhờ vậy người đăng nhập
+     * Google vẫn dùng được "Quên mật khẩu" để thêm đường vào bằng mật khẩu, và Credential GOOGLE
+     * vẫn giữ nguyên.
+     */
     private void applyNewPassword(UUID tokenId, String newPassword) {
         VerificationToken t = tokenRepo.findById(tokenId).orElseThrow();
         Account a = t.getAccount();
         Instant now = Instant.now(clock);
 
         Credential c = credentialRepo.findByAccount_IdAndProvider(a.getId(), AuthProvider.PASSWORD)
-                .orElseThrow(() -> new AppException(ErrorCode.BAD_CREDENTIALS));
+                .orElseGet(() -> {
+                    Credential created = new Credential();
+                    created.setAccount(a);
+                    created.setProvider(AuthProvider.PASSWORD);
+                    // Cùng quy ước với đăng ký thường: subject của PASSWORD là chính email.
+                    created.setSubject(a.getEmail());
+                    created.setEmailAtProvider(a.getEmail());
+                    created.setCreatedAt(now);
+                    return created;
+                });
         c.setPasswordHash(passwordEncoder.encode(newPassword));
         c.setLastUsedAt(now);
         credentialRepo.save(c);
@@ -870,16 +891,29 @@ public class AuthServiceImpl implements AuthService {
                         """.formatted(escape(a.getDisplayName()), otp)));
     }
 
-    private void sendResetPasswordMail(Account a, String otp) {
-        events.publishEvent(new OutgoingMail(a.getEmail(), "Mã đặt lại mật khẩu FinTeen",
+    private void sendResetPasswordMail(Account a, String otp, boolean hasPassword) {
+        String subject = hasPassword ? "Mã đặt lại mật khẩu FinTeen" : "Mã tạo mật khẩu FinTeen";
+        String intro = hasPassword
+                ? """
+                        <p>Có yêu cầu đặt lại mật khẩu cho tài khoản này. Nhập mã dưới đây vào ứng dụng
+                        cùng mật khẩu mới:</p>"""
+                : """
+                        <p>Tài khoản này đang đăng nhập bằng Google. Nhập mã dưới đây vào ứng dụng
+                        cùng mật khẩu mới để tạo thêm đường đăng nhập bằng mật khẩu:</p>""";
+        String closing = hasPassword
+                ? """
+                        <p>Mã hết hạn sau 10 phút và chỉ dùng được một lần. Không phải bạn yêu cầu thì đừng
+                        đưa mã cho ai — mật khẩu hiện tại của bạn vẫn giữ nguyên.</p>"""
+                : """
+                        <p>Mã hết hạn sau 10 phút và chỉ dùng được một lần. Không phải bạn yêu cầu thì đừng
+                        đưa mã cho ai — tài khoản vẫn đăng nhập bằng Google như cũ.</p>""";
+        events.publishEvent(new OutgoingMail(a.getEmail(), subject,
                 """
                         <p>Chào %s,</p>
-                        <p>Có yêu cầu đặt lại mật khẩu cho tài khoản này. Nhập mã dưới đây vào ứng dụng
-                        cùng mật khẩu mới:</p>
+                        %s
                         <p style="font-size:28px;font-weight:bold;letter-spacing:6px">%s</p>
-                        <p>Mã hết hạn sau 10 phút và chỉ dùng được một lần. Không phải bạn yêu cầu thì đừng
-                        đưa mã cho ai — mật khẩu hiện tại của bạn vẫn giữ nguyên.</p>
-                        """.formatted(escape(a.getDisplayName()), otp)));
+                        %s
+                        """.formatted(escape(a.getDisplayName()), intro, otp, closing)));
     }
 
     private static String normalizeEmail(String email) {
