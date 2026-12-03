@@ -44,7 +44,10 @@ public class PaymentController {
         return ApiResponse.ok(paymentService.createAddonPayment(currentAccountId(jwt), req));
     }
 
-    /** Lịch sử giao dịch của tôi (kể cả PENDING / FAILED), mới nhất trước. */
+    /**
+     * Lịch sử giao dịch của tôi, mới nhất trước. Chỉ trả đơn đã có kết quả (PAID/FAILED); đơn còn
+     * PENDING ("chờ thanh toán") là trạng thái nội bộ, không hiện cho người dùng (GV chốt).
+     */
     @GetMapping
     public ApiResponse<java.util.List<com.doan.game.DTO.response.TransactionAdminResponse>> listMyPayments(
             @AuthenticationPrincipal Jwt jwt, @RequestParam(defaultValue = "0") int page,
