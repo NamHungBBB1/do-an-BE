@@ -139,30 +139,28 @@ public class ArchivePolicy {
         return v == null ? fallback : v;
     }
 
-    /** Giá trị admin gửi (null = mặc định) → bộ hiệu lực; sai ràng buộc → 400 kèm mọi ô sai. */
+    /**
+     * Giá trị admin gửi (null = mặc định) → bộ hiệu lực; sai ràng buộc → 400 kèm mọi ô sai. Chỉ kiểm ô được gửi (ô thiếu = mặc định
+     * của máy chủ, không kiểm). Không kiểm chéo (Hưng 03/12): báo trước lớn hơn số ngày cất là hợp lệ — mục đến lúc ngay thì hiện
+     * "Sắp cất đi" luôn (kịch bản demo ảnh 0 ngày giữ nguyên báo trước 7).
+     */
     public ArchiveSettingValues validate(ArchiveSettingsRequest req) {
-        ArchiveSettingValues v = merge(req == null ? new ArchiveSettingsRequest(null, null, null, null, null, null) : req);
+        ArchiveSettingsRequest r = req == null ? new ArchiveSettingsRequest(null, null, null, null, null, null) : req;
         List<String> errors = new ArrayList<>();
-        range(errors, "imageDays", v.imageDays(), 0, 365);
-        range(errors, "audioDays", v.audioDays(), 0, 365);
-        range(errors, "releaseDays", v.releaseDays(), 0, 365);
-        range(errors, "warnAssetDays", v.warnAssetDays(), 0, 60);
-        range(errors, "warnReleaseDays", v.warnReleaseDays(), 0, 60);
-        range(errors, "keepReleases", v.keepReleases(), 1, 20);
-        if (v.warnAssetDays() > Math.min(v.imageDays(), v.audioDays())) {
-            errors.add("warnAssetDays: không được lớn hơn số ngày giữ ảnh và giọng đọc");
-        }
-        if (v.warnReleaseDays() > v.releaseDays()) {
-            errors.add("warnReleaseDays: không được lớn hơn số ngày giữ bản phát hành");
-        }
+        range(errors, "imageDays", r.imageDays(), 0, 365);
+        range(errors, "audioDays", r.audioDays(), 0, 365);
+        range(errors, "releaseDays", r.releaseDays(), 0, 365);
+        range(errors, "warnAssetDays", r.warnAssetDays(), 0, 60);
+        range(errors, "warnReleaseDays", r.warnReleaseDays(), 0, 60);
+        range(errors, "keepReleases", r.keepReleases(), 1, 20);
         if (!errors.isEmpty()) {
             throw new AppException(ErrorCode.VALIDATION_FAILED, String.join("; ", errors));
         }
-        return v;
+        return merge(r);
     }
 
-    private static void range(List<String> errors, String field, int value, int min, int max) {
-        if (value < min || value > max) {
+    private static void range(List<String> errors, String field, Integer value, int min, int max) {
+        if (value != null && (value < min || value > max)) {
             errors.add(field + ": từ " + min + " đến " + max);
         }
     }

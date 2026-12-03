@@ -287,13 +287,8 @@ public class ArchiveServiceImpl implements ArchiveService {
 
         // ---- 4. bản phát hành
         int archivedReleases = 0;
-        UUID currentId = releaseRepo.findFirstByIsCurrentTrue().map(GameRelease::getId).orElse(null);
         List<GameRelease> releases = releaseRepo.findAllByOrderByReleasedAtDesc();
-        Set<UUID> window = new HashSet<>();
-        releases.stream().limit(v.keepReleases()).forEach(r -> window.add(r.getId()));
-        if (currentId != null) {
-            window.add(currentId);
-        }
+        Set<UUID> window = releaseWindow(releases, v.keepReleases());
         Map<String, Instant> lastPlay = lastPlayByVersion();
         for (GameRelease r : releases) {
             ArchiveItem row = releaseRows.remove(r.getVersion());
@@ -307,8 +302,7 @@ public class ArchiveServiceImpl implements ArchiveService {
             }
             Instant played = lastPlay.get(r.getVersion());
             if (row == null) {
-                Instant from = played != null && played.isAfter(now) ? played : now;
-                row = newRow(ArchiveKind.RELEASE, r.getVersion(), from, null, v);
+                row = newRow(ArchiveKind.RELEASE, r.getVersion(), releaseCountdownFrom(null, played, now), null, v);
                 policy.log(row, ArchiveAction.COUNT_START, null, null);
                 started[0]++;
             } else if (row.getState() == ArchiveState.COUNTING && played != null && played.isAfter(row.getCountdownFrom())) {
@@ -400,6 +394,20 @@ public class ArchiveServiceImpl implements ArchiveService {
             }
         }
         return out;
+    }
+
+    /** Bản luôn giữ: N bản phát hành mới nhất + bản đang chạy. Job và xem trước thời hạn dùng chung. */
+    private Set<UUID> releaseWindow(List<GameRelease> releasesNewestFirst, int keep) {
+        Set<UUID> window = new HashSet<>();
+        releasesNewestFirst.stream().limit(keep).forEach(r -> window.add(r.getId()));
+        releaseRepo.findFirstByIsCurrentTrue().ifPresent(c -> window.add(c.getId()));
+        return window;
+    }
+
+    /** Bản mới vào diện đếm: từ lô chơi mới nhất nếu lô đó ở tương lai (giờ máy trẻ lệch), không thì từ lúc gom. */
+    private static Instant releaseCountdownFrom(Instant current, Instant played, Instant now) {
+        Instant base = current != null ? current : now;
+        return played != null && played.isAfter(base) ? played : base;
     }
 
     private Map<String, Instant> lastPlayByVersion() {
@@ -623,27 +631,62 @@ public class ArchiveServiceImpl implements ArchiveService {
         return settingsResponse(policy.settingRow().orElse(null));
     }
 
-    /** Không lưu gì: đếm theo đúng cách due-soon / Dọn ngay nhưng với thời hạn mới. */
+    /**
+     * Không ghi gì: mô phỏng lượt gom kế tiếp (như computeAndApply, chỉ đọc) với thời hạn mới rồi đếm như due-soon / Dọn ngay.
+     * Gồm: dòng đang đếm (trừ tệp nay đã được dùng lại — lượt gom sẽ gỡ), tệp mồ côi trên đĩa chưa có dòng (sẽ đếm từ lúc gom),
+     * bản phát hành ngoài nhóm luôn giữ theo keepReleases mới (bản đang đếm mà vào lại nhóm thì bỏ). Không áp phanh an toàn:
+     * phanh chỉ quyết định lượt gom có chạy hay không, không đổi con số.
+     */
     @Override
     @Transactional(readOnly = true)
     public ArchiveSettingsPreviewResponse previewSettings(ArchiveSettingsRequest req) {
         ArchiveSettingValues v = policy.validate(req);
         Instant now = Instant.now(clock);
-        long dueNow = 0;
-        long dueSoon = 0;
-        for (ArchiveItem r : itemRepo.findByStateIn(Set.of(ArchiveState.COUNTING))) {
-            if (r.getCountdownFrom() == null) {
-                continue;
-            }
-            Instant due = r.getCountdownFrom().plus(v.countdown(r.getKind()));
+        Map<String, ArchiveItem> fileRows = new HashMap<>();
+        Map<String, ArchiveItem> releaseRows = new HashMap<>();
+        for (ArchiveItem r : itemRepo.findAll()) {
+            (r.getKind() == ArchiveKind.RELEASE ? releaseRows : fileRows).put(r.getItemRef(), r);
+        }
+        Set<String> archivedVersions = releaseRows.values().stream()
+                .filter(r -> r.getState() == ArchiveState.ARCHIVED).map(ArchiveItem::getItemRef).collect(Collectors.toSet());
+        Map<String, List<AssetUsageResponse>> usage = assets.usageIndexForArchive(archivedVersions);
+        long[] count = {0, 0};   // {dueNow, dueSoon}
+        java.util.function.BiConsumer<ArchiveKind, Instant> add = (k, from) -> {
+            Instant due = from.plus(v.countdown(k));
             if (!due.isAfter(now)) {
-                dueNow++;
+                count[0]++;
             }
-            if (isDueSoon(due, r.getKind(), now, v)) {
-                dueSoon++;
+            if (isDueSoon(due, k, now, v)) {
+                count[1]++;
+            }
+        };
+        for (ArchiveItem r : fileRows.values()) {
+            if (r.getState() == ArchiveState.COUNTING && r.getCountdownFrom() != null && !usage.containsKey(r.getItemRef())) {
+                add.accept(r.getKind(), r.getCountdownFrom());
             }
         }
-        return new ArchiveSettingsPreviewResponse(dueNow, dueSoon);
+        Map<String, Long> files = Files.isDirectory(dir) ? scanFiles() : null;
+        if (files != null) {
+            for (String path : files.keySet()) {
+                if (!usage.containsKey(path) && !fileRows.containsKey(path)) {
+                    add.accept(kindOf(path), now);
+                }
+            }
+        }
+        List<GameRelease> releases = releaseRepo.findAllByOrderByReleasedAtDesc();
+        Set<UUID> window = releaseWindow(releases, v.keepReleases());
+        Map<String, Instant> lastPlay = lastPlayByVersion();
+        for (GameRelease rel : releases) {
+            if (window.contains(rel.getId())) {
+                continue;
+            }
+            ArchiveItem row = releaseRows.get(rel.getVersion());
+            if (row == null || (row.getState() == ArchiveState.COUNTING && row.getCountdownFrom() != null)) {
+                add.accept(ArchiveKind.RELEASE, releaseCountdownFrom(row == null ? null : row.getCountdownFrom(),
+                        lastPlay.get(rel.getVersion()), now));
+            }
+        }
+        return new ArchiveSettingsPreviewResponse(count[0], count[1]);
     }
 
     /**
