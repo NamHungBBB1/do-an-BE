@@ -1,13 +1,18 @@
 package com.doan.game.service.impl;
 
+import com.doan.game.DTO.request.ArchiveSettingsRequest;
 import com.doan.game.DTO.response.ArchiveItemResponse;
 import com.doan.game.DTO.response.ArchiveLogResponse;
 import com.doan.game.DTO.response.ArchiveRunResponse;
+import com.doan.game.DTO.response.ArchiveSettingValues;
+import com.doan.game.DTO.response.ArchiveSettingsPreviewResponse;
+import com.doan.game.DTO.response.ArchiveSettingsResponse;
 import com.doan.game.DTO.response.ArchiveSummaryResponse;
 import com.doan.game.DTO.response.ArchiveTaskResponse;
 import com.doan.game.DTO.response.AssetUsageResponse;
 import com.doan.game.entity.Account;
 import com.doan.game.entity.ArchiveItem;
+import com.doan.game.entity.ArchiveSetting;
 import com.doan.game.entity.Asset;
 import com.doan.game.entity.GameRelease;
 import com.doan.game.entity.VoiceClip;
@@ -23,6 +28,7 @@ import com.doan.game.repository.AccountRepository;
 import com.doan.game.repository.AccountRoleRepository;
 import com.doan.game.repository.ArchiveItemRepository;
 import com.doan.game.repository.ArchiveLogRepository;
+import com.doan.game.repository.ArchiveSettingRepository;
 import com.doan.game.repository.AssetRepository;
 import com.doan.game.repository.GameReleaseRepository;
 import com.doan.game.repository.VoiceClipRepository;
@@ -51,6 +57,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -82,6 +89,7 @@ public class ArchiveServiceImpl implements ArchiveService {
     private final ArchivePolicy policy;
     private final ArchiveItemRepository itemRepo;
     private final ArchiveLogRepository logRepo;
+    private final ArchiveSettingRepository settingRepo;
     private final AssetServiceImpl assets;
     private final AssetRepository assetRepo;
     private final VoiceClipRepository clipRepo;
@@ -93,25 +101,25 @@ public class ArchiveServiceImpl implements ArchiveService {
     private final TransactionTemplate tx;
     private final Path dir;
     private final String workerKey;
-    private final int keepReleases;
     private final double maxNewOrphanRatio;
     private final int maxClaim;
     private final String statusFile;
 
     public ArchiveServiceImpl(ArchivePolicy policy, ArchiveItemRepository itemRepo, ArchiveLogRepository logRepo,
-                              AssetServiceImpl assets, AssetRepository assetRepo, VoiceClipRepository clipRepo,
+                              ArchiveSettingRepository settingRepo, AssetServiceImpl assets, AssetRepository assetRepo,
+                              VoiceClipRepository clipRepo,
                               GameReleaseRepository releaseRepo, AccountRepository accountRepo,
                               AccountRoleRepository roleRepo, ObjectMapper objectMapper, Clock clock,
                               PlatformTransactionManager txManager,
                               @Value("${app.assets.dir}") String dir,
                               @Value("${app.archive.worker-key:}") String workerKey,
-                              @Value("${app.archive.keep-releases:4}") int keepReleases,
                               @Value("${app.archive.max-new-orphan-ratio:0.5}") double maxNewOrphanRatio,
                               @Value("${app.archive.max-claim:200}") int maxClaim,
                               @Value("${app.archive.status-file:}") String statusFile) {
         this.policy = policy;
         this.itemRepo = itemRepo;
         this.logRepo = logRepo;
+        this.settingRepo = settingRepo;
         this.assets = assets;
         this.assetRepo = assetRepo;
         this.clipRepo = clipRepo;
@@ -123,7 +131,6 @@ public class ArchiveServiceImpl implements ArchiveService {
         this.tx = new TransactionTemplate(txManager);
         this.dir = Path.of(dir);
         this.workerKey = workerKey == null ? "" : workerKey.trim();
-        this.keepReleases = Math.max(0, keepReleases);
         this.maxNewOrphanRatio = maxNewOrphanRatio;
         this.maxClaim = Math.max(1, maxClaim);
         this.statusFile = statusFile == null ? "" : statusFile.trim();
@@ -198,6 +205,9 @@ public class ArchiveServiceImpl implements ArchiveService {
                     0, 0, 0, 0, brake);
         }
 
+        // Thời hạn hiện hành đọc một lần cho cả lượt; dueAt mọi dòng đang đếm khớp lại trước (luật 3, 03/12 — kể cả khi đổi mặc định).
+        ArchiveSettingValues v = policy.values();
+        rows.forEach(r -> policy.alignDueAt(r, v));
         int[] started = {0};
         int[] cleared = {0};
         int[] reconciled = {0};
@@ -208,7 +218,7 @@ public class ArchiveServiceImpl implements ArchiveService {
             ArchiveItem row = fileRows.get(path);
             if (row == null) {
                 if (!inUse) {
-                    ArchiveItem n = newRow(kindOf(path), path, now, f.getValue());
+                    ArchiveItem n = newRow(kindOf(path), path, now, f.getValue(), v);
                     policy.log(n, ArchiveAction.COUNT_START, null, null);
                     started[0]++;
                 }
@@ -223,7 +233,7 @@ public class ArchiveServiceImpl implements ArchiveService {
                 if (inUse) {
                     itemRepo.delete(row);
                 } else {
-                    policy.restartCountdown(row, now);
+                    policy.restartCountdown(row, now, v);
                     row.setSizeBytes(f.getValue());
                 }
                 policy.log(row, ArchiveAction.RECONCILED, null, "tệp có lại trên máy chủ");
@@ -280,7 +290,7 @@ public class ArchiveServiceImpl implements ArchiveService {
         UUID currentId = releaseRepo.findFirstByIsCurrentTrue().map(GameRelease::getId).orElse(null);
         List<GameRelease> releases = releaseRepo.findAllByOrderByReleasedAtDesc();
         Set<UUID> window = new HashSet<>();
-        releases.stream().limit(keepReleases).forEach(r -> window.add(r.getId()));
+        releases.stream().limit(v.keepReleases()).forEach(r -> window.add(r.getId()));
         if (currentId != null) {
             window.add(currentId);
         }
@@ -298,13 +308,13 @@ public class ArchiveServiceImpl implements ArchiveService {
             Instant played = lastPlay.get(r.getVersion());
             if (row == null) {
                 Instant from = played != null && played.isAfter(now) ? played : now;
-                row = newRow(ArchiveKind.RELEASE, r.getVersion(), from, null);
+                row = newRow(ArchiveKind.RELEASE, r.getVersion(), from, null, v);
                 policy.log(row, ArchiveAction.COUNT_START, null, null);
                 started[0]++;
             } else if (row.getState() == ArchiveState.COUNTING && played != null && played.isAfter(row.getCountdownFrom())) {
                 // Còn trẻ gửi lô chơi của bản này: đồng hồ tính từ lô mới nhất.
                 row.setCountdownFrom(played);
-                row.setDueAt(played.plus(policy.countdown(ArchiveKind.RELEASE)));
+                row.setDueAt(played.plus(v.countdown(ArchiveKind.RELEASE)));
             }
             if (row.getState() == ArchiveState.COUNTING && !row.getDueAt().isAfter(now)
                     && policy.mode() == ArchivePolicy.Mode.ON) {
@@ -404,13 +414,13 @@ public class ArchiveServiceImpl implements ArchiveService {
         return out;
     }
 
-    private ArchiveItem newRow(ArchiveKind kind, String ref, Instant from, Long size) {
+    private ArchiveItem newRow(ArchiveKind kind, String ref, Instant from, Long size, ArchiveSettingValues v) {
         ArchiveItem n = new ArchiveItem();
         n.setKind(kind);
         n.setItemRef(ref);
         n.setState(ArchiveState.COUNTING);
         n.setCountdownFrom(from);
-        n.setDueAt(from.plus(policy.countdown(kind)));
+        n.setDueAt(from.plus(v.countdown(kind)));
         n.setSizeBytes(size);
         return itemRepo.save(n);
     }
@@ -430,7 +440,9 @@ public class ArchiveServiceImpl implements ArchiveService {
         // Đã lưu trữ / đang khôi phục là sự thật dù chế độ nào (từng bật rồi tắt vẫn phải thấy để khôi phục); đếm ngày chỉ khi bật.
         boolean enabled = policy.enabled();
         Instant now = Instant.now(clock);
+        ArchiveSettingValues v = policy.values();
         long dueSoon = 0;
+        long dueNow = 0;
         long counting = 0;
         long archived = 0;
         long restoring = 0;
@@ -440,8 +452,11 @@ public class ArchiveServiceImpl implements ArchiveService {
                 case COUNTING -> {
                     if (enabled) {
                         counting++;
-                        if (isDueSoon(r, now)) {
+                        if (isDueSoon(r, now, v)) {
                             dueSoon++;
+                        }
+                        if (!r.getDueAt().isAfter(now)) {
+                            dueNow++;
                         }
                     }
                 }
@@ -454,11 +469,20 @@ public class ArchiveServiceImpl implements ArchiveService {
                 }
             }
         }
-        return new ArchiveSummaryResponse(enabled, dueSoon, counting, archived, restoring, bytes, enabled ? lastSync() : null);
+        Map<ArchiveKind, Integer> days = new EnumMap<>(ArchiveKind.class);
+        for (ArchiveKind k : ArchiveKind.values()) {
+            days.put(k, v.days(k));
+        }
+        return new ArchiveSummaryResponse(enabled, dueSoon, dueNow, counting, archived, restoring, bytes, days,
+                enabled ? lastSync() : null);
     }
 
-    private boolean isDueSoon(ArchiveItem r, Instant now) {
-        return ArchivePolicy.daysLeft(r.getDueAt(), now) <= policy.warnDays(r.getKind());
+    private static boolean isDueSoon(ArchiveItem r, Instant now, ArchiveSettingValues v) {
+        return isDueSoon(r.getDueAt(), r.getKind(), now, v);
+    }
+
+    private static boolean isDueSoon(Instant dueAt, ArchiveKind kind, Instant now, ArchiveSettingValues v) {
+        return ArchivePolicy.daysLeft(dueAt, now) <= v.warnDays(kind);
     }
 
     /** Tệp trạng thái do máy lưu trữ ghi sau mỗi lần đồng bộ: {"finishedAt": "...Z", "ok": true}. Thiếu / hỏng → null. */
@@ -484,8 +508,9 @@ public class ArchiveServiceImpl implements ArchiveService {
             return List.of();
         }
         Instant now = Instant.now(clock);
+        ArchiveSettingValues v = policy.values();
         List<ArchiveItem> rows = itemRepo.findByStateIn(Set.of(ArchiveState.COUNTING)).stream()
-                .filter(r -> isDueSoon(r, now))
+                .filter(r -> isDueSoon(r, now, v))
                 .sorted(Comparator.comparing(ArchiveItem::getDueAt).thenComparing(ArchiveItem::getItemRef))
                 .toList();
         return toResponses(rows, now, true);
@@ -589,6 +614,95 @@ public class ArchiveServiceImpl implements ArchiveService {
             throw new AppException(ErrorCode.ARCHIVE_DISABLED);
         }
         return runJob();
+    }
+
+    // ================================================================== thời hạn (03/12, spec 2.4)
+    @Override
+    @Transactional(readOnly = true)
+    public ArchiveSettingsResponse settings() {
+        return settingsResponse(policy.settingRow().orElse(null));
+    }
+
+    /** Không lưu gì: đếm theo đúng cách due-soon / Dọn ngay nhưng với thời hạn mới. */
+    @Override
+    @Transactional(readOnly = true)
+    public ArchiveSettingsPreviewResponse previewSettings(ArchiveSettingsRequest req) {
+        ArchiveSettingValues v = policy.validate(req);
+        Instant now = Instant.now(clock);
+        long dueNow = 0;
+        long dueSoon = 0;
+        for (ArchiveItem r : itemRepo.findByStateIn(Set.of(ArchiveState.COUNTING))) {
+            if (r.getCountdownFrom() == null) {
+                continue;
+            }
+            Instant due = r.getCountdownFrom().plus(v.countdown(r.getKind()));
+            if (!due.isAfter(now)) {
+                dueNow++;
+            }
+            if (isDueSoon(due, r.getKind(), now, v)) {
+                dueSoon++;
+            }
+        }
+        return new ArchiveSettingsPreviewResponse(dueNow, dueSoon);
+    }
+
+    /**
+     * Lưu thời hạn (null = mặc định), tính lại dueAt mọi dòng đang đếm ngay, ghi nhật ký cũ → mới. Khoá như job (con trỏ bản rồi
+     * mọi dòng lưu trữ theo id): không chen giữa một lượt dọn, hai lần lưu cùng lúc chạy lần lượt nên bảng chỉ có một dòng.
+     */
+    @Override
+    @Transactional
+    public ArchiveSettingsResponse updateSettings(UUID callerId, ArchiveSettingsRequest req) {
+        ArchiveSettingValues v = policy.validate(req);
+        ArchiveSettingsRequest r = req == null ? new ArchiveSettingsRequest(null, null, null, null, null, null) : req;
+        releaseRepo.lockCurrent();
+        List<ArchiveItem> rows = itemRepo.lockAll();
+        ArchiveSetting row = policy.settingRow().orElseGet(ArchiveSetting::new);
+        ArchiveSettingValues old = policy.effective(row.getId() == null ? null : row);
+        row.setImageDays(r.imageDays());
+        row.setAudioDays(r.audioDays());
+        row.setReleaseDays(r.releaseDays());
+        row.setWarnAssetDays(r.warnAssetDays());
+        row.setWarnReleaseDays(r.warnReleaseDays());
+        row.setKeepReleases(r.keepReleases());
+        row.setUpdatedAt(Instant.now(clock));
+        row.setUpdatedBy(accountRepo.findById(callerId).orElse(null));
+        row = settingRepo.save(row);
+        int aligned = 0;
+        for (ArchiveItem item : rows) {
+            if (policy.alignDueAt(item, v)) {
+                aligned++;
+            }
+        }
+        policy.log(null, null, ArchiveAction.SETTINGS_CHANGE, callerId,
+                describeChange(old, v) + (aligned > 0 ? "; tính lại " + aligned + " mục đang đếm" : ""));
+        return settingsResponse(row);
+    }
+
+    private ArchiveSettingsResponse settingsResponse(ArchiveSetting row) {
+        ArchiveSettingValues d = policy.defaults();
+        ArchiveSettingValues v = policy.effective(row);
+        Account by = row == null ? null : row.getUpdatedBy();
+        return new ArchiveSettingsResponse(policy.mode().name(), v, d, v.below(d), row == null ? null : row.getUpdatedAt(),
+                by == null ? null : by.getDisplayName());
+    }
+
+    /** "ảnh 15 → 0 ngày; …" — chỉ ô đổi; nhật ký hiện trong Studio nên không nêu cơ chế. */
+    private static String describeChange(ArchiveSettingValues a, ArchiveSettingValues b) {
+        List<String> parts = new ArrayList<>();
+        change(parts, "ảnh", a.imageDays(), b.imageDays(), " ngày");
+        change(parts, "giọng đọc", a.audioDays(), b.audioDays(), " ngày");
+        change(parts, "bản phát hành", a.releaseDays(), b.releaseDays(), " ngày");
+        change(parts, "báo trước ảnh / giọng", a.warnAssetDays(), b.warnAssetDays(), " ngày");
+        change(parts, "báo trước bản phát hành", a.warnReleaseDays(), b.warnReleaseDays(), " ngày");
+        change(parts, "giữ bản mới nhất", a.keepReleases(), b.keepReleases(), " bản");
+        return parts.isEmpty() ? "lưu thời hạn, không đổi giá trị" : "đổi thời hạn: " + String.join("; ", parts);
+    }
+
+    private static void change(List<String> parts, String label, int from, int to, String unit) {
+        if (from != to) {
+            parts.add(label + " " + from + " → " + to + unit);
+        }
     }
 
     private void requireInternal(UUID callerId) {

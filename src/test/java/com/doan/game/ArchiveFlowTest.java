@@ -17,6 +17,7 @@ import com.doan.game.repository.AccountRepository;
 import com.doan.game.repository.AccountRoleRepository;
 import com.doan.game.repository.ArchiveItemRepository;
 import com.doan.game.repository.ArchiveLogRepository;
+import com.doan.game.repository.ArchiveSettingRepository;
 import com.doan.game.repository.AssetRepository;
 import com.doan.game.repository.ChapterDraftRepository;
 import com.doan.game.repository.ChapterRepository;
@@ -96,6 +97,7 @@ class ArchiveFlowTest {
     @Autowired ChapterRepository chapterRepo;
     @Autowired ArchiveItemRepository itemRepo;
     @Autowired ArchiveLogRepository logRepo;
+    @Autowired ArchiveSettingRepository settingRepo;
     @Autowired ChoiceEventRepository choiceRepo;
     @Autowired PickEventRepository pickRepo;
     @Autowired LearnerGroupRepository groupRepo;
@@ -120,7 +122,7 @@ class ArchiveFlowTest {
     void clean() throws Exception {
         setMode(ArchivePolicy.Mode.OFF);
         ReflectionTestUtils.setField(target(), "workerKey", KEY);
-        ReflectionTestUtils.setField(target(), "keepReleases", 4);
+        settingRepo.deleteAll();
         logRepo.deleteAll();
         itemRepo.deleteAll();
         // Lô chơi của lớp khác cùng số bản (1.0.0…) làm dời đồng hồ bản phát hành của lớp này.
@@ -188,7 +190,7 @@ class ArchiveFlowTest {
         publishFresh(SHARED);
         publishNext("CH01", chapter("Chương 1 bản 2", SHARED));
         setMode(ArchivePolicy.Mode.DRY_RUN);
-        ReflectionTestUtils.setField(target(), "keepReleases", 1);
+        keepReleases(1);
 
         JsonNode run = runJob();
         assertThat(run.path("aborted").asBoolean()).isFalse();
@@ -224,7 +226,7 @@ class ArchiveFlowTest {
         assertThat(run.path("started").asInt()).isEqualTo(1);
         assertThat(item(path).getState()).isEqualTo(ArchiveState.COUNTING);
         assertThat(item(SHARED)).isNull();
-        assertThat(assetRow(path).path("archiveDaysLeft").asInt()).isEqualTo(30);
+        assertThat(assetRow(path).path("archiveDaysLeft").asInt()).isEqualTo(15);
 
         due(ArchiveKind.IMAGE, path);
         JsonNode soon = result(mvc.perform(get("/api/studio/archive/due-soon").with(admin)));
@@ -274,7 +276,7 @@ class ArchiveFlowTest {
         ArchiveItem back = item(path);
         assertThat(back.getState()).isEqualTo(ArchiveState.COUNTING);
         assertThat(back.getCountdownFrom()).isAfterOrEqualTo(before);
-        assertThat(back.getDueAt()).isAfter(before.plus(Duration.ofDays(29)));
+        assertThat(back.getDueAt()).isAfter(before.plus(Duration.ofDays(14)));
         assertThat(logRepo.existsByAction(ArchiveAction.RESTORED)).isTrue();
     }
 
@@ -287,9 +289,12 @@ class ArchiveFlowTest {
         setMode(ArchivePolicy.Mode.ON);
         runJob();
         due(ArchiveKind.IMAGE, orphan);
-        // Vừa gắn vào nháp trước lúc máy lưu trữ hỏi việc.
+        // Vừa gắn vào nháp trước lúc máy lưu trữ hỏi việc: lưu nháp gỡ đồng hồ ngay (03/12), claim không còn gì để phát.
         mvc.perform(put("/api/studio/chapters/CH02/draft").with(admin).contentType(MediaType.APPLICATION_JSON)
                 .content(chapter("Chương 2", orphan))).andExpect(status().isOk());
+        assertThat(item(orphan)).as("dòng bị xoá lúc lưu nháp").isNull();
+        // Dòng tới hạn còn sót (vd tạo trước khi nháp lưu, ngoài luồng Studio): claim tự kiểm chỗ dùng lần nữa.
+        seed(ArchiveKind.IMAGE, orphan, ArchiveState.COUNTING, Instant.now().minus(Duration.ofMinutes(1)));
 
         assertThat(claim(10)).isEmpty();
         assertThat(item(orphan)).as("dòng bị xoá").isNull();
@@ -347,9 +352,9 @@ class ArchiveFlowTest {
         JsonNode kept = result(mvc.perform(post("/api/studio/archive/" + row.getId() + "/keep").with(reviewer))
                 .andExpect(status().isOk()));
         assertThat(kept.path("keptByName").asText()).isEqualTo("GAME_REVIEWER");
-        assertThat(kept.path("daysLeft").asInt()).isEqualTo(30);
+        assertThat(kept.path("daysLeft").asInt()).isEqualTo(15);
         ArchiveItem after = item(orphan);
-        assertThat(after.getDueAt()).isAfter(before.plus(Duration.ofDays(29)));
+        assertThat(after.getDueAt()).isAfter(before.plus(Duration.ofDays(14)));
         assertThat(after.getKeptBy()).isNotNull();
         assertThat(after.getKeptAt()).isAfterOrEqualTo(before);
         assertThat(logRepo.existsByAction(ArchiveAction.KEEP)).isTrue();
@@ -377,7 +382,8 @@ class ArchiveFlowTest {
                 .andExpect(status().isConflict()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
         assertThat(err.path("code").asInt()).isEqualTo(6011);
         assertThat(err.path("result").get(0).asText()).isEqualTo(gone);
-        assertThat(err.path("message").asText()).contains("khôi phục").doesNotContain("rclone").doesNotContain("Drive");
+        assertThat(err.path("message").asText()).startsWith("Tệp này đã được cất đi. Hãy Lấy lại ở mục Đã cất đi rồi dùng tiếp.")
+                .doesNotContain("rclone").doesNotContain("Drive");
 
         // Gửi duyệt nháp đã lưu lúc tệp còn đang đếm, sau đó tệp bị lưu trữ.
         String later = file("a", 2);
@@ -503,7 +509,7 @@ class ArchiveFlowTest {
         assertThat(item(lost).getState()).as("không xoá dòng").isEqualTo(ArchiveState.ARCHIVED);
         assertThat(result(mvc.perform(get("/api/studio/archive/archived").with(admin))).toString()).contains(lost);
         assertThat(item(back).getState()).isEqualTo(ArchiveState.COUNTING);
-        assertThat(item(back).getDueAt()).isAfter(Instant.now().plus(Duration.ofDays(29)));
+        assertThat(item(back).getDueAt()).isAfter(Instant.now().plus(Duration.ofDays(14)));
         assertThat(item(stuckHere).getState()).isEqualTo(ArchiveState.COUNTING);
         assertThat(item(stuckHere).getDueAt()).as("giữ dueAt").isEqualTo(dueBefore);
         assertThat(item(stuckGone).getState()).isEqualTo(ArchiveState.ARCHIVED);
@@ -619,9 +625,13 @@ class ArchiveFlowTest {
         try {
             for (String k : keys) {
                 voiceFile(k);
+                seed(ArchiveKind.AUDIO, "v/" + k + ".mp3", ArchiveState.COUNTING, Instant.now().plus(Duration.ofDays(2)));
             }
             mvc.perform(put("/api/studio/chapters/CH02/draft").with(admin).contentType(MediaType.APPLICATION_JSON)
                     .content(content)).andExpect(status().isOk());
+            for (String k : keys) {
+                assertThat(item("v/" + k + ".mp3")).as("lưu nháp gỡ đồng hồ giọng mọi tổ hợp (03/12)").isNull();
+            }
             setMode(ArchivePolicy.Mode.ON);
             assertThat(runJob().path("aborted").asBoolean()).isFalse();
             for (String k : keys) {
@@ -739,10 +749,10 @@ class ArchiveFlowTest {
         String orphan = file("a", 1);
         publishFresh(SHARED);
         setMode(ArchivePolicy.Mode.ON);
-        runJob();
-        due(ArchiveKind.IMAGE, orphan);
         mvc.perform(put("/api/studio/chapters/CH02/draft").with(admin).contentType(MediaType.APPLICATION_JSON)
                 .content(chapter("Chương 2", orphan))).andExpect(status().isOk());
+        // Lưu nháp gỡ đồng hồ ngay (03/12) nên dòng tới hạn đang được dùng chỉ còn gặp khi sót ngoài luồng Studio: dựng tay.
+        seed(ArchiveKind.IMAGE, orphan, ArchiveState.COUNTING, Instant.now().minus(Duration.ofMinutes(1)));
         Files.delete(DIR.resolve(orphan));
 
         assertThat(claim(10)).isEmpty();
@@ -813,6 +823,208 @@ class ArchiveFlowTest {
         assertThat(result(worker(get("/api/archive-worker/restores"))).get(0).path("path").asText()).isEqualTo(gone);
     }
 
+    // ------------------------------------------------------------------ thời hạn chỉnh trên web (03/12, spec 2.8)
+    private static final String SETTINGS = "/api/admin/archive-settings";
+
+    @Test
+    void settingsDefaultsPreviewAndPermissions() throws Exception {
+        setMode(ArchivePolicy.Mode.DRY_RUN);
+        JsonNode s = result(mvc.perform(get(SETTINGS).with(admin)).andExpect(status().isOk()));
+        assertThat(s.path("mode").asText()).isEqualTo("DRY_RUN");
+        for (JsonNode v : List.of(s.path("values"), s.path("defaults"))) {
+            assertThat(v.path("imageDays").asInt()).isEqualTo(15);
+            assertThat(v.path("audioDays").asInt()).isEqualTo(15);
+            assertThat(v.path("releaseDays").asInt()).isEqualTo(14);
+            assertThat(v.path("warnAssetDays").asInt()).isEqualTo(7);
+            assertThat(v.path("warnReleaseDays").asInt()).isEqualTo(3);
+            assertThat(v.path("keepReleases").asInt()).isEqualTo(4);
+        }
+        assertThat(s.path("belowDefault").asBoolean()).isFalse();
+        assertThat(s.path("updatedAt").isNull()).isTrue();
+        assertThat(s.path("updatedByName").isNull()).isTrue();
+
+        // Preview: ảnh đếm từ 3 ngày trước, giọng từ 20 ngày trước, ảnh mới đếm hôm nay.
+        String img = file("a", 21);
+        String fresh = file("a", 22);
+        String voice = file("v", 23);
+        counting(ArchiveKind.IMAGE, img, Duration.ofDays(3));
+        counting(ArchiveKind.IMAGE, fresh, Duration.ZERO);
+        counting(ArchiveKind.AUDIO, voice, Duration.ofDays(20));
+        Instant dueBefore = item(img).getDueAt();
+        JsonNode p = result(mvc.perform(post(SETTINGS + "/preview").with(admin).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"imageDays\":0,\"warnAssetDays\":0}")).andExpect(status().isOk()));
+        assertThat(p.path("dueNow").asLong()).as("cả hai ảnh + giọng quá 15 ngày").isEqualTo(3);
+        assertThat(p.path("dueSoon").asLong()).isEqualTo(3);
+        p = result(mvc.perform(post(SETTINGS + "/preview").with(admin).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"imageDays\":5,\"warnAssetDays\":3}")).andExpect(status().isOk()));
+        assertThat(p.path("dueNow").asLong()).as("chỉ giọng 20 > 15").isEqualTo(1);
+        assertThat(p.path("dueSoon").asLong()).as("giọng + ảnh còn 2 ngày").isEqualTo(2);
+        assertThat(settingRepo.count()).as("preview không lưu").isZero();
+        assertThat(item(img).getDueAt()).isEqualTo(dueBefore);
+
+        // Sai ràng buộc → 400, không lưu.
+        for (String bad : List.of("{\"imageDays\":366}", "{\"imageDays\":-1}", "{\"keepReleases\":0}",
+                "{\"keepReleases\":21}", "{\"warnReleaseDays\":61,\"releaseDays\":100}",
+                "{\"imageDays\":5,\"warnAssetDays\":6}", "{\"releaseDays\":2}")) {
+            mvc.perform(put(SETTINGS).with(admin).contentType(MediaType.APPLICATION_JSON).content(bad))
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value(1001));
+            mvc.perform(post(SETTINGS + "/preview").with(admin).contentType(MediaType.APPLICATION_JSON).content(bad))
+                    .andExpect(status().isBadRequest());
+        }
+        assertThat(settingRepo.count()).isZero();
+
+        // Không phải ADMIN → 403 ở cả ba đường.
+        RequestPostProcessor parent = jwt().jwt(j -> j.subject(UUID.randomUUID().toString()))
+                .authorities(new SimpleGrantedAuthority("TYP_ACCOUNT"), new SimpleGrantedAuthority("SCOPE_PARENT"));
+        for (RequestPostProcessor who : List.of(as(Role.GAME_EDITOR), as(Role.GAME_REVIEWER), as(Role.GAME_MANAGER), parent)) {
+            mvc.perform(get(SETTINGS).with(who)).andExpect(status().isForbidden());
+            mvc.perform(post(SETTINGS + "/preview").with(who).contentType(MediaType.APPLICATION_JSON).content("{}"))
+                    .andExpect(status().isForbidden());
+            mvc.perform(put(SETTINGS).with(who).contentType(MediaType.APPLICATION_JSON).content("{\"imageDays\":0,\"warnAssetDays\":0}"))
+                    .andExpect(status().isForbidden());
+        }
+        assertThat(settingRepo.count()).isZero();
+    }
+
+    @Test
+    void changingPeriodsRecomputesCountdownsAtOnce() throws Exception {
+        setMode(ArchivePolicy.Mode.DRY_RUN);
+        String img = file("a", 31);
+        counting(ArchiveKind.IMAGE, img, Duration.ofDays(1));
+        Instant from = item(img).getCountdownFrom();
+        assertThat(result(mvc.perform(get("/api/studio/archive/due-soon").with(admin))).size()).as("còn 14 ngày").isZero();
+        JsonNode sum = result(mvc.perform(get("/api/studio/archive/summary").with(admin)));
+        assertThat(sum.path("dueNowCount").asLong()).isZero();
+        assertThat(sum.path("countdownDays").path("IMAGE").asInt()).isEqualTo(15);
+
+        // Ảnh 0 ngày (demo) → dueAt = countdownFrom, hiện ở "Sắp cất đi" ngay, dueNowCount = 1, cảnh báo thấp hơn mặc định.
+        JsonNode s = result(mvc.perform(put(SETTINGS).with(admin).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"imageDays\":0,\"warnAssetDays\":0}")).andExpect(status().isOk()));
+        assertThat(s.path("values").path("imageDays").asInt()).isZero();
+        assertThat(s.path("values").path("audioDays").asInt()).as("ô thiếu = mặc định").isEqualTo(15);
+        assertThat(s.path("defaults").path("imageDays").asInt()).isEqualTo(15);
+        assertThat(s.path("belowDefault").asBoolean()).isTrue();
+        assertThat(s.path("updatedByName").asText()).isEqualTo("ADMIN");
+        assertThat(s.path("updatedAt").isNull()).isFalse();
+        assertThat(item(img).getDueAt()).isEqualTo(from);
+        JsonNode soon = result(mvc.perform(get("/api/studio/archive/due-soon").with(as(Role.GAME_EDITOR))));
+        assertThat(soon.size()).isEqualTo(1);
+        assertThat(soon.get(0).path("daysLeft").asInt()).isZero();
+        sum = result(mvc.perform(get("/api/studio/archive/summary").with(admin)));
+        assertThat(sum.path("dueNowCount").asLong()).isEqualTo(1);
+        assertThat(sum.path("countdownDays").path("IMAGE").asInt()).isZero();
+        JsonNode log = result(mvc.perform(get("/api/studio/archive/log").with(admin))).get(0);
+        assertThat(log.path("action").asText()).isEqualTo("SETTINGS_CHANGE");
+        assertThat(log.path("actorName").asText()).isEqualTo("ADMIN");
+        assertThat(log.path("note").asText()).contains("ảnh 15 → 0 ngày").contains("báo trước ảnh / giọng 7 → 0 ngày")
+                .doesNotContain("giọng đọc 15");
+
+        // Giữ lại lúc thời hạn 0 ngày: đếm lại theo thời hạn hiện hành.
+        mvc.perform(post("/api/studio/archive/" + item(img).getId() + "/keep").with(admin)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.daysLeft").value(0));
+
+        // Body rỗng = về mặc định: bảng còn dòng nhưng mọi ô NULL, dueAt về countdownFrom + 15.
+        counting(ArchiveKind.IMAGE, img, Duration.ofDays(1));
+        from = item(img).getCountdownFrom();
+        s = result(mvc.perform(put(SETTINGS).with(admin).contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isOk()));
+        assertThat(s.path("values").path("imageDays").asInt()).isEqualTo(15);
+        assertThat(s.path("belowDefault").asBoolean()).isFalse();
+        assertThat(settingRepo.count()).isEqualTo(1);
+        assertThat(settingRepo.findAll().get(0).getImageDays()).isNull();
+        assertThat(item(img).getDueAt()).isEqualTo(from.plus(Duration.ofDays(15)));
+        assertThat(result(mvc.perform(get("/api/studio/archive/due-soon").with(admin))).size()).isZero();
+        assertThat(logRepo.findAll().stream().filter(l -> l.getAction() == ArchiveAction.SETTINGS_CHANGE).count()).isEqualTo(2);
+
+        // Lượt dọn cũng khớp dueAt theo thời hạn hiện hành (vd đổi mặc định khi deploy): dòng lệch được tính lại.
+        file("a", 0);
+        publishFresh(SHARED);
+        setMode(ArchivePolicy.Mode.ON);
+        ArchiveItem r = item(img);
+        r.setDueAt(r.getCountdownFrom().plus(Duration.ofDays(30)));
+        itemRepo.save(r);
+        assertThat(runJob().path("aborted").asBoolean()).isFalse();
+        assertThat(item(img).getDueAt()).isEqualTo(from.plus(Duration.ofDays(15)));
+    }
+
+    @Test
+    void usingAFileInADraftStopsItsCountdownAndDroppingItRestarts() throws Exception {
+        file("a", 0);
+        publishFresh(SHARED);
+        setMode(ArchivePolicy.Mode.ON);
+        JsonNode asset = result(mvc.perform(multipart("/api/studio/assets")
+                .file(new MockMultipartFile("file", "dung-lai.webp", null, AssetImageTest.VP8)).with(admin))).path("asset");
+        String path = asset.path("ref").asText().substring("{{ASSET_BASE}}/".length());
+        assertThat(runJob().path("started").asInt()).isEqualTo(1);
+        due(ArchiveKind.IMAGE, path);
+        assertThat(result(mvc.perform(get("/api/studio/archive/due-soon").with(admin))).size()).isEqualTo(1);
+        assertThat(assetRow(path).path("archiveDaysLeft").asInt()).isZero();
+
+        // Lưu nháp trỏ tệp → rời "Sắp cất đi" và kho ảnh thôi đếm ngày, ngay lúc lưu (không chờ lượt dọn).
+        mvc.perform(put("/api/studio/chapters/CH02/draft").with(as(Role.GAME_EDITOR)).contentType(MediaType.APPLICATION_JSON)
+                .content(chapter("Chương 2", path))).andExpect(status().isOk());
+        assertThat(item(path)).isNull();
+        assertThat(result(mvc.perform(get("/api/studio/archive/due-soon").with(admin))).size()).isZero();
+        assertThat(assetRow(path).path("archiveDaysLeft").isNull()).isTrue();
+        JsonNode log = result(mvc.perform(get("/api/studio/archive/log").with(admin))).get(0);
+        assertThat(log.path("action").asText()).isEqualTo("COUNT_CLEAR");
+        assertThat(log.path("note").asText()).isEqualTo("được dùng trong nháp");
+        assertThat(log.path("actorName").asText()).isEqualTo("GAME_EDITOR");
+
+        // Bỏ khỏi nháp → lượt dọn kế tiếp đếm lại từ đầu (đủ 15 ngày).
+        mvc.perform(put("/api/studio/chapters/CH02/draft").with(admin).contentType(MediaType.APPLICATION_JSON)
+                .content(chapter("Chương 2", SHARED))).andExpect(status().isOk());
+        Instant before = Instant.now();
+        assertThat(runJob().path("started").asInt()).isEqualTo(1);
+        ArchiveItem again = item(path);
+        assertThat(again.getState()).isEqualTo(ArchiveState.COUNTING);
+        assertThat(again.getCountdownFrom()).isAfterOrEqualTo(before);
+        assertThat(assetRow(path).path("archiveDaysLeft").asInt()).isEqualTo(15);
+    }
+
+    @Test
+    void rollingBackToACountingReleaseStopsItsCountdown() throws Exception {
+        file("a", 0);
+        String own = file("a", 41);
+        publishFresh(SHARED);
+        publishNext("CH01", chapter2("Chương 1 bản 2", SHARED, own));
+        publishNext("CH01", chapter("Chương 1 bản 3", SHARED));
+        assertThat(releaseRepo.findFirstByIsCurrentTrue().orElseThrow().getVersion()).isEqualTo("1.0.2");
+        seed(ArchiveKind.RELEASE, "1.0.1", ArchiveState.COUNTING, Instant.now().plus(Duration.ofDays(1)));
+        seed(ArchiveKind.IMAGE, own, ArchiveState.COUNTING, Instant.now().plus(Duration.ofDays(1)));
+
+        mvc.perform(post("/api/studio/releases/1.0.2/recall").with(admin).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"reason\":\"thử lùi về\"}")).andExpect(status().isOk());
+        assertThat(releaseRepo.findFirstByIsCurrentTrue().orElseThrow().getVersion()).isEqualTo("1.0.1");
+        assertThat(itemRepo.findByKindAndItemRef(ArchiveKind.RELEASE, "1.0.1")).as("bản lùi về thôi đếm").isEmpty();
+        assertThat(item(own)).as("tệp của bản đó cũng thôi đếm").isNull();
+        assertThat(logRepo.findAll().stream().filter(l -> l.getAction() == ArchiveAction.COUNT_CLEAR)
+                .map(l -> l.getNote()).distinct().toList()).containsExactly("được đặt làm bản đang chạy");
+
+        // Đặt bản đang đếm làm hiện tại: cũng gỡ.
+        seed(ArchiveKind.RELEASE, "1.0.0", ArchiveState.COUNTING, Instant.now().plus(Duration.ofDays(1)));
+        mvc.perform(post("/api/studio/releases/1.0.0/current").with(admin)).andExpect(status().isOk());
+        assertThat(itemRepo.findByKindAndItemRef(ArchiveKind.RELEASE, "1.0.0")).isEmpty();
+
+        // Bản đã cất → vẫn chặn, câu báo mới.
+        seed(ArchiveKind.RELEASE, "1.0.1", ArchiveState.ARCHIVED, null);
+        JsonNode err = json.readTree(mvc.perform(post("/api/studio/releases/1.0.1/current").with(admin))
+                .andExpect(status().isConflict()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
+        assertThat(err.path("code").asInt()).isEqualTo(6012);
+        assertThat(err.path("message").asText()).startsWith("Bản này đã được cất đi. Hãy Lấy lại ở mục Đã cất đi rồi lùi về.");
+        assertThat(itemRepo.findByKindAndItemRef(ArchiveKind.RELEASE, "1.0.1").orElseThrow().getState())
+                .isEqualTo(ArchiveState.ARCHIVED);
+    }
+
+    /** Dòng đang đếm từ `ago` trước, dueAt đúng thời hạn mặc định (như job tạo). */
+    private void counting(ArchiveKind kind, String ref, Duration ago) {
+        ArchiveItem r = seed(kind, ref, ArchiveState.COUNTING, null);
+        Instant from = Instant.now().minus(ago).truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+        r.setCountdownFrom(from);
+        r.setDueAt(from.plus(Duration.ofDays(kind == ArchiveKind.RELEASE ? 14 : 15)));
+        itemRepo.save(r);
+    }
+
     // ------------------------------------------------------------------ tiện ích
     private com.doan.game.entity.VoiceClip doneClip(String key) {
         com.doan.game.entity.VoiceClip c = new com.doan.game.entity.VoiceClip();
@@ -842,6 +1054,12 @@ class ArchiveFlowTest {
     // ------------------------------------------------------------------ tiện ích
     private JsonNode lastSync() throws Exception {
         return result(mvc.perform(get("/api/studio/archive/summary").with(admin)).andExpect(status().isOk())).path("lastSync");
+    }
+
+    private void keepReleases(int n) {
+        com.doan.game.entity.ArchiveSetting s = new com.doan.game.entity.ArchiveSetting();
+        s.setKeepReleases(n);
+        settingRepo.save(s);
     }
 
     private ArchiveServiceImpl target() {

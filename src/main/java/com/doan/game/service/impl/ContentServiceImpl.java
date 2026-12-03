@@ -173,9 +173,9 @@ public class ContentServiceImpl implements ContentService {
         // Sửa nháp REJECTED / APPROVED thì về DRAFT — phiếu duyệt cũ hết giá trị. Dòng RELEASED là lịch sử (state
         // machine X.5: trạng thái cuối) — sửa tiếp thì mở dòng mới, revision nối tiếp (PR C, 23/10).
         ChapterDraft latest = draftRepo.findFirstByChapter_IdOrderByRevisionDesc(saved.getId()).orElse(null);
-        // Chốt chặn lưu trữ (27/11): tệp đã chuyển đi không được thành "đang dùng" lại khi chưa khôi phục. Đặt SAU khoá dòng nháp
-        // để thứ tự khoá (nháp → dòng lưu trữ) giống phát hành.
-        archivePolicy.requireFilesUsable(json);
+        // Chốt chặn lưu trữ (27/11): tệp đã chuyển đi không được thành "đang dùng" lại khi chưa khôi phục; tệp đang đếm thì gỡ
+        // đồng hồ ngay (03/12). Đặt SAU khoá dòng nháp để thứ tự khoá (nháp → dòng lưu trữ) giống phát hành.
+        archivePolicy.requireFilesUsable(json, true, callerId);
         if (latest != null && latest.getStatus() == DraftStatus.SUBMITTED) {
             throw new AppException(ErrorCode.DRAFT_STATE_CONFLICT, code + " đang chờ duyệt — rút lại rồi mới sửa");
         }
@@ -236,7 +236,7 @@ public class ContentServiceImpl implements ContentService {
         for (ChapterDraft d : approved) {
             // Đóng băng kèm giọng đã sinh tới lúc phát hành (câu chưa có giọng thì không có voiceUrl — FE hiện chữ).
             String frozenJson = voiceKeys.freezeJson(d.getContent());
-            archivePolicy.requireFilesUsable(frozenJson);
+            archivePolicy.requireFilesUsable(frozenJson, false, callerId);
             saveReleaseChapter(release, d.getChapter(), frozenJson, sha256(frozenJson));
             d.setStatus(DraftStatus.RELEASED);
             changed.add(d.getChapter().getId());
@@ -316,7 +316,7 @@ public class ContentServiceImpl implements ContentService {
         if (release.getRecalledAt() != null) {
             throw new AppException(ErrorCode.RELEASE_STATE_CONFLICT, version + " đã bị thu hồi — phát hành bản sửa");
         }
-        archivePolicy.requireReleaseUsable(version, chapterJsons(release));
+        archivePolicy.requireReleaseUsable(version, chapterJsons(release), callerId);
         moveCurrentPointer(release);
         log.info("Đổi bản hiện tại sang {} bởi {}", version, callerId);
         return toSummary(release);
@@ -343,7 +343,7 @@ public class ContentServiceImpl implements ContentService {
                 .orElseThrow(() -> new AppException(ErrorCode.RELEASE_STATE_CONFLICT,
                         "không còn bản cũ hơn để lùi về — phát hành bản sửa thay vì thu hồi"));
         // Lùi về bản đã lưu trữ = đưa nó lên chạy khi tệp của nó có thể không còn: khôi phục bản đó trước.
-        archivePolicy.requireReleaseUsable(previous.getVersion(), chapterJsons(previous));
+        archivePolicy.requireReleaseUsable(previous.getVersion(), chapterJsons(previous), callerId);
         target.setRecalledAt(Instant.now(clock));
         target.setRecalledBy(accountRepo.findById(callerId)
                 .orElseThrow(() -> new AppException(ErrorCode.NOT_FOUND, "account " + callerId)));
@@ -405,7 +405,7 @@ public class ContentServiceImpl implements ContentService {
         } catch (JsonProcessingException e) {
             throw new AppException(ErrorCode.VALIDATION_FAILED, "content: nháp không đọc được");
         }
-        archivePolicy.requireFilesUsable(draft.getContent());
+        archivePolicy.requireFilesUsable(draft.getContent(), true, callerId);
         draft.setChangeClass(req.changeClass());
         if (req.note() != null && !req.note().isBlank()) {
             draft.setChangeNote(req.note().trim());
