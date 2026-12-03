@@ -1,7 +1,10 @@
 package com.doan.game.service.impl;
 
+import com.doan.game.DTO.request.ArchiveSettingsRequest;
+import com.doan.game.DTO.response.ArchiveSettingValues;
 import com.doan.game.entity.ArchiveItem;
 import com.doan.game.entity.ArchiveLog;
+import com.doan.game.entity.ArchiveSetting;
 import com.doan.game.enums.ArchiveAction;
 import com.doan.game.enums.ArchiveKind;
 import com.doan.game.enums.ArchiveState;
@@ -10,6 +13,7 @@ import com.doan.game.exception.ErrorCode;
 import com.doan.game.repository.AccountRepository;
 import com.doan.game.repository.ArchiveItemRepository;
 import com.doan.game.repository.ArchiveLogRepository;
+import com.doan.game.repository.ArchiveSettingRepository;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
@@ -21,11 +25,13 @@ import java.io.IOException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
@@ -51,36 +57,35 @@ public class ArchivePolicy {
 
     private final ArchiveItemRepository itemRepo;
     private final ArchiveLogRepository logRepo;
+    private final ArchiveSettingRepository settingRepo;
     private final AccountRepository accountRepo;
+    private final VoiceKeys voiceKeys;
     private final ObjectMapper objectMapper;
     private final Clock clock;
     /** volatile: test đổi chế độ giữa chừng (ReflectionTestUtils), job đọc ở luồng lập lịch. */
     private volatile Mode mode;
-    private final int imageDays;
-    private final int audioDays;
-    private final int releaseDays;
-    private final int warnAssetDays;
-    private final int warnReleaseDays;
+    /** Mặc định của máy chủ (app.archive.*); bảng archive_setting đè từng ô khi khác NULL (03/12). */
+    private final ArchiveSettingValues defaults;
 
-    public ArchivePolicy(ArchiveItemRepository itemRepo, ArchiveLogRepository logRepo, AccountRepository accountRepo,
-                         ObjectMapper objectMapper, Clock clock,
+    public ArchivePolicy(ArchiveItemRepository itemRepo, ArchiveLogRepository logRepo, ArchiveSettingRepository settingRepo,
+                         AccountRepository accountRepo, VoiceKeys voiceKeys, ObjectMapper objectMapper, Clock clock,
                          @Value("${app.archive.mode:OFF}") String mode,
-                         @Value("${app.archive.image-days:30}") int imageDays,
-                         @Value("${app.archive.audio-days:30}") int audioDays,
+                         @Value("${app.archive.image-days:15}") int imageDays,
+                         @Value("${app.archive.audio-days:15}") int audioDays,
                          @Value("${app.archive.release-days:14}") int releaseDays,
                          @Value("${app.archive.warn-asset-days:7}") int warnAssetDays,
-                         @Value("${app.archive.warn-release-days:3}") int warnReleaseDays) {
+                         @Value("${app.archive.warn-release-days:3}") int warnReleaseDays,
+                         @Value("${app.archive.keep-releases:4}") int keepReleases) {
         this.itemRepo = itemRepo;
         this.logRepo = logRepo;
+        this.settingRepo = settingRepo;
         this.accountRepo = accountRepo;
+        this.voiceKeys = voiceKeys;
         this.objectMapper = objectMapper;
         this.clock = clock;
         this.mode = parseMode(mode);
-        this.imageDays = imageDays;
-        this.audioDays = audioDays;
-        this.releaseDays = releaseDays;
-        this.warnAssetDays = warnAssetDays;
-        this.warnReleaseDays = warnReleaseDays;
+        this.defaults = new ArchiveSettingValues(imageDays, audioDays, releaseDays, warnAssetDays, warnReleaseDays,
+                Math.max(0, keepReleases));
     }
 
     /** Giá trị lạ → OFF (chốt chặn số 1): gõ nhầm biến môi trường không được bật thứ gì. */
@@ -104,16 +109,73 @@ public class ArchivePolicy {
         return mode != Mode.OFF;
     }
 
-    Duration countdown(ArchiveKind kind) {
-        return DAY.multipliedBy(switch (kind) {
-            case IMAGE -> imageDays;
-            case AUDIO -> audioDays;
-            case RELEASE -> releaseDays;
-        });
+    // ------------------------------------------------------------------ thời hạn (03/12, spec 2.1–2.4)
+    public ArchiveSettingValues defaults() {
+        return defaults;
     }
 
-    int warnDays(ArchiveKind kind) {
-        return kind == ArchiveKind.RELEASE ? warnReleaseDays : warnAssetDays;
+    /** Dòng cấu hình duy nhất (rỗng khi admin chưa đổi lần nào). */
+    public Optional<ArchiveSetting> settingRow() {
+        return settingRepo.findAll().stream().findFirst();
+    }
+
+    /** Giá trị hiệu lực, đọc lại mỗi lần gọi: đổi trên web có hiệu lực ngay. Một truy vấn — vòng lặp lấy một lần rồi dùng lại. */
+    public ArchiveSettingValues values() {
+        return effective(settingRow().orElse(null));
+    }
+
+    public ArchiveSettingValues effective(ArchiveSetting row) {
+        return row == null ? defaults : merge(new ArchiveSettingsRequest(row.getImageDays(), row.getAudioDays(),
+                row.getReleaseDays(), row.getWarnAssetDays(), row.getWarnReleaseDays(), row.getKeepReleases()));
+    }
+
+    private ArchiveSettingValues merge(ArchiveSettingsRequest r) {
+        return new ArchiveSettingValues(or(r.imageDays(), defaults.imageDays()), or(r.audioDays(), defaults.audioDays()),
+                or(r.releaseDays(), defaults.releaseDays()), or(r.warnAssetDays(), defaults.warnAssetDays()),
+                or(r.warnReleaseDays(), defaults.warnReleaseDays()), or(r.keepReleases(), defaults.keepReleases()));
+    }
+
+    private static int or(Integer v, int fallback) {
+        return v == null ? fallback : v;
+    }
+
+    /**
+     * Giá trị admin gửi (null = mặc định) → bộ hiệu lực; sai ràng buộc → 400 kèm mọi ô sai. Chỉ kiểm ô được gửi (ô thiếu = mặc định
+     * của máy chủ, không kiểm). Không kiểm chéo (Hưng 03/12): báo trước lớn hơn số ngày cất là hợp lệ — mục đến lúc ngay thì hiện
+     * "Sắp cất đi" luôn (kịch bản demo ảnh 0 ngày giữ nguyên báo trước 7).
+     */
+    public ArchiveSettingValues validate(ArchiveSettingsRequest req) {
+        ArchiveSettingsRequest r = req == null ? new ArchiveSettingsRequest(null, null, null, null, null, null) : req;
+        List<String> errors = new ArrayList<>();
+        range(errors, "imageDays", r.imageDays(), 0, 365);
+        range(errors, "audioDays", r.audioDays(), 0, 365);
+        range(errors, "releaseDays", r.releaseDays(), 0, 365);
+        range(errors, "warnAssetDays", r.warnAssetDays(), 0, 60);
+        range(errors, "warnReleaseDays", r.warnReleaseDays(), 0, 60);
+        range(errors, "keepReleases", r.keepReleases(), 1, 20);
+        if (!errors.isEmpty()) {
+            throw new AppException(ErrorCode.VALIDATION_FAILED, String.join("; ", errors));
+        }
+        return merge(r);
+    }
+
+    private static void range(List<String> errors, String field, Integer value, int min, int max) {
+        if (value != null && (value < min || value > max)) {
+            errors.add(field + ": từ " + min + " đến " + max);
+        }
+    }
+
+    /** dueAt của dòng đang đếm khớp thời hạn hiện hành (luật 3): countdownFrom + số ngày. true = có đổi. */
+    boolean alignDueAt(ArchiveItem row, ArchiveSettingValues v) {
+        if (row.getState() != ArchiveState.COUNTING || row.getCountdownFrom() == null) {
+            return false;
+        }
+        Instant due = row.getCountdownFrom().plus(v.countdown(row.getKind()));
+        if (due.equals(row.getDueAt())) {
+            return false;
+        }
+        row.setDueAt(due);
+        return true;
     }
 
     /** Số ngày còn lại làm tròn lên, tối thiểu 0. */
@@ -124,9 +186,13 @@ public class ArchivePolicy {
 
     /** Đếm lại từ đầu (Giữ lại, khôi phục xong, đối soát). */
     void restartCountdown(ArchiveItem item, Instant now) {
+        restartCountdown(item, now, values());
+    }
+
+    void restartCountdown(ArchiveItem item, Instant now, ArchiveSettingValues v) {
         item.setState(ArchiveState.COUNTING);
         item.setCountdownFrom(now);
-        item.setDueAt(now.plus(countdown(item.getKind())));
+        item.setDueAt(now.plus(v.countdown(item.getKind())));
         item.setClaimedAt(null);
     }
 
@@ -195,39 +261,77 @@ public class ArchivePolicy {
         });
     }
 
-    // ------------------------------------------------------------------ chốt chặn số 6 (nội dung)
-    /**
-     * JSON chương trỏ tới tệp đang ARCHIVING / ARCHIVED / RESTORING → 409 ASSET_ARCHIVED kèm danh sách đường dẫn. Một truy vấn theo
-     * danh sách đường dẫn; khoá các dòng tìm được để máy lưu trữ nhận việc cùng lúc phải chờ lần ghi này rồi mới tính lại chỗ dùng.
-     */
-    public void requireFilesUsable(String json) {
-        requirePathsUsable(filePaths(json));
-    }
+    // ------------------------------------------------------------------ chốt chặn số 6 (nội dung) + gỡ đồng hồ (03/12)
+    static final String IN_DRAFT = "được dùng trong nháp";
+    static final String IN_CURRENT = "được đặt làm bản đang chạy";
 
-    private void requirePathsUsable(Set<String> paths) {
-        if (paths.isEmpty()) {
-            return;
-        }
-        List<String> blocked = itemRepo.lockByRefs(paths, FILE_KINDS).stream()
-                .filter(ArchivePolicy::isGone).map(ArchiveItem::getItemRef).sorted().toList();
-        if (!blocked.isEmpty()) {
-            throw new AppException(ErrorCode.ASSET_ARCHIVED, String.join(", ", blocked), blocked);
-        }
+    /**
+     * JSON chương trỏ tới tệp đang ARCHIVING / ARCHIVED / RESTORING → 409 ASSET_ARCHIVED kèm danh sách đường dẫn. Qua được thì tệp
+     * đang đếm được gỡ đồng hồ ngay (luật 1, 03/12). draft = true (lưu / gửi duyệt nháp): gỡ cả giọng mọi tổ hợp cá nhân hoá nháp sẽ
+     * cần (không nằm trong JSON, không chặn — giọng đã cất thì câu chỉ thiếu giọng); false = đóng băng khi phát hành.
+     */
+    public void requireFilesUsable(String json, boolean draft, UUID actorId) {
+        Set<String> paths = filePaths(json);
+        Set<String> extra = draft ? draftVoicePaths(json) : Set.of();
+        lockAndUse(paths, extra, null, draft ? IN_DRAFT : IN_CURRENT, actorId);
     }
 
     /**
      * Bản đưa lên chạy (đặt làm hiện tại / lùi về): bản đã lưu trữ → 6012; bản đã khôi phục nhưng còn tệp (kể cả giọng voiceReady)
-     * chưa về máy chủ → 6011 kèm danh sách đường dẫn, để trẻ không tải phải bản thiếu ảnh / giọng.
+     * chưa về máy chủ → 6011 kèm danh sách đường dẫn, để trẻ không tải phải bản thiếu ảnh / giọng. Bản / tệp đang đếm → gỡ đồng hồ
+     * ngay (luật 7, 03/12).
      */
-    public void requireReleaseUsable(String version, List<String> chapterJsons) {
-        itemRepo.findByKindAndItemRef(ArchiveKind.RELEASE, version)
-                .filter(row -> row.getState() != ArchiveState.COUNTING)
-                .ifPresent(row -> {
-                    throw new AppException(ErrorCode.RELEASE_ARCHIVED, version);
-                });
+    public void requireReleaseUsable(String version, List<String> chapterJsons, UUID actorId) {
         Set<String> paths = new LinkedHashSet<>();
         chapterJsons.forEach(j -> paths.addAll(filePaths(j)));
-        requirePathsUsable(paths);
+        lockAndUse(paths, Set.of(), version, IN_CURRENT, actorId);
+    }
+
+    /**
+     * Một truy vấn khoá mọi dòng liên quan (tệp + bản), xếp theo id như job / claim / khôi phục; claim chạy cùng lúc phải chờ lần ghi
+     * này rồi mới tính lại chỗ dùng. Kiểm hết rồi mới gỡ: bị chặn thì không đổi gì. Không có dòng nào thì không thêm truy vấn.
+     */
+    private void lockAndUse(Set<String> paths, Set<String> extra, String version, String note, UUID actorId) {
+        Set<String> refs = new LinkedHashSet<>(paths);
+        refs.addAll(extra);
+        if (version != null) {
+            refs.add(version);
+        }
+        if (refs.isEmpty()) {
+            return;
+        }
+        List<ArchiveItem> rows = itemRepo.lockByRefs(refs, version == null ? FILE_KINDS : EnumSet.allOf(ArchiveKind.class));
+        if (version != null && rows.stream().anyMatch(r -> r.getKind() == ArchiveKind.RELEASE && version.equals(r.getItemRef())
+                && r.getState() != ArchiveState.COUNTING)) {
+            throw new AppException(ErrorCode.RELEASE_ARCHIVED, version);
+        }
+        List<String> blocked = rows.stream()
+                .filter(r -> r.getKind() != ArchiveKind.RELEASE && isGone(r) && paths.contains(r.getItemRef()))
+                .map(ArchiveItem::getItemRef).sorted().toList();
+        if (!blocked.isEmpty()) {
+            throw new AppException(ErrorCode.ASSET_ARCHIVED, String.join(", ", blocked), blocked);
+        }
+        for (ArchiveItem r : rows) {
+            boolean mine = r.getKind() == ArchiveKind.RELEASE ? r.getItemRef().equals(version) : refs.contains(r.getItemRef());
+            if (mine && r.getState() == ArchiveState.COUNTING) {
+                itemRepo.delete(r);
+                log(r, ArchiveAction.COUNT_CLEAR, actorId, note);
+            }
+        }
+    }
+
+    /** v/<khoá>.mp3 của mọi câu nháp sẽ cần (mọi tổ hợp cá nhân hoá) — cùng danh sách AssetServiceImpl.draftVoiceRefs. */
+    private Set<String> draftVoicePaths(String json) {
+        Set<String> out = new LinkedHashSet<>();
+        if (json == null) {
+            return out;
+        }
+        try {
+            voiceKeys.lines(objectMapper.readTree(json)).forEach(l -> out.add("v/" + l.key() + ".mp3"));
+        } catch (IOException e) {
+            log.warn("JSON nháp hỏng, bỏ qua giọng khi gỡ đồng hồ: {}", e.getMessage());
+        }
+        return out;
     }
 
     /** Đường dẫn tệp kho trong một JSON chương: chuỗi {{ASSET_BASE}}/… và giọng biến thể đóng băng (voiceReady). */

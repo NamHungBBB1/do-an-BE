@@ -10,5 +10,6 @@ public enum ArchiveAction {
     KEEP,
     RECONCILED,
     RESTORED,
-    RESTORE_REQUEST
+    RESTORE_REQUEST,
+    SETTINGS_CHANGE
 }
