@@ -38,7 +38,10 @@ public interface PaymentService {
     /** Chủ giao dịch xem trạng thái; PENDING thì hỏi lại PayOS ngay (FE poll tới khi PAID). */
     PaymentStatusResponse getPayment(UUID accountId, long orderCode);
 
-    /** Lịch sử giao dịch của chính người gọi, mới nhất trước. */
+    /**
+     * Lịch sử giao dịch của chính người gọi, mới nhất trước. Chỉ trả đơn đã có kết quả (PAID/FAILED):
+     * đơn PENDING ("chờ thanh toán") là trạng thái nội bộ, không hiện cho người dùng.
+     */
     List<TransactionAdminResponse> listMyTransactions(UUID accountId, int page, int size);
 
     void cancelPayment(UUID accountId, long orderCode, String reason);

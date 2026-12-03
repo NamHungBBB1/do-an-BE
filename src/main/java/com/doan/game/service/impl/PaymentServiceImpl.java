@@ -258,7 +258,9 @@ public class PaymentServiceImpl implements PaymentService {
     @Transactional(readOnly = true)
     public List<TransactionAdminResponse> listMyTransactions(UUID accountId, int page, int size) {
         Pageable pageable = PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), 100));
-        return transactionRepo.findByAccount_IdOrderByCreatedAtDesc(accountId, pageable)
+        // GV chốt: người dùng không thấy "chờ thanh toán" — đơn PENDING chỉ phục vụ webhook/cron/admin.
+        return transactionRepo.findByAccount_IdAndStatusInOrderByCreatedAtDesc(
+                        accountId, List.of(TransactionStatus.PAID, TransactionStatus.FAILED), pageable)
                 .map(PaymentServiceImpl::toAdmin).getContent();
     }
 

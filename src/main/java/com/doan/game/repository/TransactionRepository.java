@@ -15,6 +15,7 @@ import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -67,6 +68,13 @@ public interface TransactionRepository extends JpaRepository<Transaction, UUID>,
 
     /** Lịch sử giao dịch của chính người dùng, mới nhất trước. */
     Page<Transaction> findByAccount_IdOrderByCreatedAtDesc(UUID accountId, Pageable p);
+
+    /**
+     * Lịch sử người dùng chỉ gồm đơn đã có kết quả (PAID / FAILED). GV chốt: người dùng không thấy
+     * trạng thái "chờ thanh toán"; đơn PENDING vẫn nằm trong DB cho webhook/cron đối soát và admin xem.
+     */
+    Page<Transaction> findByAccount_IdAndStatusInOrderByCreatedAtDesc(
+            UUID accountId, Collection<TransactionStatus> statuses, Pageable p);
 
     /** Đơn còn chờ cùng gói, QR còn hạn: bấm Mua lại thì trả đúng đơn này (idempotent). */
     Optional<Transaction> findFirstByAccount_IdAndKindAndStatusAndExpiresAtAfterOrderByCreatedAtDesc(

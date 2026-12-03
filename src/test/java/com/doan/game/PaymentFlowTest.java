@@ -431,27 +431,43 @@ class PaymentFlowTest {
     }
 
     // ------------------------------------------------------------------ history
-    /** ADL-1 payment history: own orders only, newest first, every status; buying again while PENDING reuses the order. */
+    /**
+     * ADL-1 payment history: own orders only, newest first; đơn PENDING ("chờ thanh toán") bị ẩn
+     * (GV chốt); buying again while PENDING reuses the order.
+     */
     @Test
     void paymentHistoryListsOnlyMyOrdersNewestFirst() throws Exception {
         Buyer buyer = buyer("history");
         long first = buy(buyer.token());
         // Same kind, QR still valid → the open order comes back, PayOS is not called again.
         assertThat(buy(buyer.token())).isEqualTo(first);
+        // Chưa có kết quả thanh toán → lịch sử rỗng, người dùng không thấy "chờ thanh toán".
+        mvc.perform(get("/api/payments").header("Authorization", "Bearer " + buyer.token()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result").isEmpty());
         mvc.perform(post("/api/payments/" + first + "/cancel").header("Authorization", "Bearer " + buyer.token()))
                 .andExpect(status().isOk());
         long second = buy(buyer.token());
         assertThat(second).isNotEqualTo(first);
 
+        // Đơn đã huỷ vẫn lưu FAILED và vẫn hiện; đơn mới còn PENDING thì ẩn.
+        mvc.perform(get("/api/payments").header("Authorization", "Bearer " + buyer.token()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.length()").value(1))
+                .andExpect(jsonPath("$.result[0].orderCode").value(first))
+                .andExpect(jsonPath("$.result[0].status").value("FAILED"))
+                .andExpect(jsonPath("$.result[0].accountId").value(buyer.id().toString()));
+
+        // Tiền về → đơn thứ hai thành PAID, hiện lên và đứng trước đơn cũ.
+        mvc.perform(webhook(signedWebhook(second, PRICE, "00", CHECKSUM_KEY))).andExpect(status().isOk());
         mvc.perform(get("/api/payments").header("Authorization", "Bearer " + buyer.token()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.result.length()").value(2))
                 .andExpect(jsonPath("$.result[0].orderCode").value(second))
-                .andExpect(jsonPath("$.result[0].status").value("PENDING"))
+                .andExpect(jsonPath("$.result[0].status").value("PAID"))
                 .andExpect(jsonPath("$.result[0].purpose").value("NEW"))
                 .andExpect(jsonPath("$.result[1].orderCode").value(first))
-                .andExpect(jsonPath("$.result[1].status").value("FAILED"))
-                .andExpect(jsonPath("$.result[1].accountId").value(buyer.id().toString()));
+                .andExpect(jsonPath("$.result[1].status").value("FAILED"));
 
         Buyer stranger = buyer("historyother");
         mvc.perform(get("/api/payments").header("Authorization", "Bearer " + stranger.token()))
@@ -478,19 +494,25 @@ class PaymentFlowTest {
         verify(payosRequests, never()).cancel(anyLong(), anyString());
     }
 
-    /** FE cần expiresAt + số pack trong lịch sử để dựng nút "Tiếp tục thanh toán". */
+    /** FE cần expiresAt + số pack trong lịch sử; đơn PENDING (chờ thanh toán) chỉ hiện sau khi có kết quả. */
     @Test
     void myPaymentHistoryCarriesExpiresAtAndPackCount() throws Exception {
         Buyer buyer = buyer("history-fields");
         long planOrder = buy(buyer.token());
         mvc.perform(get("/api/payments").header("Authorization", "Bearer " + buyer.token()))
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result").isEmpty());
+
+        mvc.perform(webhook(signedWebhook(planOrder, PRICE, "00", CHECKSUM_KEY))).andExpect(status().isOk());
+        mvc.perform(get("/api/payments").header("Authorization", "Bearer " + buyer.token()))
+                .andExpect(status().isOk())
                 .andExpect(jsonPath("$.result[0].orderCode").value(planOrder))
                 .andExpect(jsonPath("$.result[0].expiresAt").isNotEmpty())
                 .andExpect(jsonPath("$.result[0].packs").value(org.hamcrest.Matchers.nullValue()));
 
-        mvc.perform(webhook(signedWebhook(planOrder, PRICE, "00", CHECKSUM_KEY))).andExpect(status().isOk());
         long addonOrder = buyAddon(buyer.token(), 3);
+        mvc.perform(webhook(signedWebhook(addonOrder, 3 * ADDON_PRICE, "00", CHECKSUM_KEY)))
+                .andExpect(status().isOk());
         mvc.perform(get("/api/payments").header("Authorization", "Bearer " + buyer.token()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.result[0].orderCode").value(addonOrder))
