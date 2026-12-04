@@ -258,6 +258,48 @@ class AuthFlowTest {
         mvc.perform(loginWithGoogle("GOOGLE", "token-that")).andExpect(status().isOk());
     }
 
+    // ------------------------------------------------------------------ 7c
+    @Test
+    void resetPasswordRejectsPasswordOver72BytesWithoutConsumingOtp() throws Exception {
+        String email = "datlai-72b-" + System.nanoTime() + "@test.local";
+        register(email);
+        verify(tokenFromMail());
+
+        mvc.perform(post("/api/auth/password/forgot")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"" + email + "\"}"))
+                .andExpect(status().isOk());
+        String otp = tokenFromMail();
+
+        // 73 ASCII bytes (> 72-byte BCrypt ceiling) -> 400 / 1001, not 500.
+        mvc.perform(post("/api/auth/password/reset")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"" + email + "\",\"otp\":\"" + otp
+                                + "\",\"newPassword\":\"" + "a".repeat(73) + "\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(1001));
+
+        // 25 Vietnamese 3-byte chars = 75 UTF-8 bytes -> 400 / 1001.
+        mvc.perform(post("/api/auth/password/reset")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"" + email + "\",\"otp\":\"" + otp
+                                + "\",\"newPassword\":\"" + "ệ".repeat(25) + "\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(1001));
+
+        // Exact 72-byte boundary succeeds with the same unconsumed OTP.
+        String maxValidPassword = "b".repeat(72);
+        mvc.perform(post("/api/auth/password/reset")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"" + email + "\",\"otp\":\"" + otp
+                                + "\",\"newPassword\":\"" + maxValidPassword + "\"}"))
+                .andExpect(status().isOk());
+
+        mvc.perform(login(email, maxValidPassword))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.accessToken").isNotEmpty());
+    }
+
     // ------------------------------------------------------------------ 8
     @Test
     void activeParentPlanGivesParentScope() throws Exception {

@@ -373,9 +373,10 @@ public class AuthServiceImpl implements AuthService {
     /** CỐ Ý KHÔNG @Transactional — xem verifyEmail: bộ đếm nhập sai phải sống qua lỗi. */
     @Override
     public void resetPassword(ResetPasswordRequest req) {
-        if (req == null || req.newPassword() == null || req.newPassword().length() < MIN_PASSWORD_LENGTH) {
-            throw new AppException(ErrorCode.VALIDATION_FAILED, "mật khẩu mới tối thiểu " + MIN_PASSWORD_LENGTH + " ký tự");
+        if (req == null) {
+            throw new AppException(ErrorCode.VALIDATION_FAILED, "thiếu body");
         }
+        validatePassword(req.newPassword(), "mật khẩu mới");
         Account found = findAccountForOtp(req.email(), TokenPurpose.RESET_PASSWORD);
         VerificationToken checked = checkOtp(found, req.otp(), TokenPurpose.RESET_PASSWORD);
         txTemplate.executeWithoutResult(status -> applyNewPassword(checked.getId(), req.newPassword()));
