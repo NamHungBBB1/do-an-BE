@@ -129,6 +129,10 @@ public enum ErrorCode {
     CHAPTER_NOT_UNLOCKED(7003, "Chưa tới lượt chương này hoặc attemptIndex không khớp",
             HttpStatus.CONFLICT),
     POST_TEST_REQUIRED(7004, "Hãy làm bài hậu trắc chương trước để mở chương tiếp", HttpStatus.CONFLICT),   // BR-53, 19/11
+    // Game 14 ngày (hợp đồng chơi game 30/12, mục 4).
+    PLAY_OUT_OF_SYNC(7005, "Game đã đi tiếp ở nơi khác — tải lại chỗ đang chơi", HttpStatus.CONFLICT),
+    PLAY_OPTION_UNAVAILABLE(7006, "Lựa chọn này không có hoặc không đủ xu", HttpStatus.BAD_REQUEST),
+    PLAY_PAUSED(7007, "Game đang tạm dừng để kiểm tra", HttpStatus.CONFLICT),
 
     // 8xxx — quiz hai kiểu (quiz.md v2, Hưng chốt 16/10).
     QUIZ_NOT_FOUND(8001, "Không có đề này, hoặc đề chưa phát hành / không thuộc lớp của bạn",
