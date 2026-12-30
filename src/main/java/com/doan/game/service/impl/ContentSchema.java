@@ -115,6 +115,8 @@ public class ContentSchema {
                 if (report != null && def.path("required").asBoolean()) report.add(path, "Còn thiếu.");
                 return;
             }
+            // Cột scene_id / option_id của game_choice dài 64; dài hơn là bé kẹt hẳn ở cảnh đó.
+            if (report != null && "id".equals(f.getKey()) && value.asText().length() > 64) report.add(path, "Mã dài quá 64 ký tự.");
             String type = def.path("type").asText();
             if (def.path("list").asBoolean()) {
                 if (!value.isArray()) throw wrongType(path, "phải là mảng");

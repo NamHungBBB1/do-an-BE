@@ -80,6 +80,14 @@ class ContentRulesGoldenTest {
                 new ContentIssue("ERROR", "CH02", null, "id", "Mã chương trong tệp phải là CH02."));
     }
 
+    @Test
+    void codeLongerThanTheColumnIsRefused() throws IOException {
+        Map<String, JsonNode> seed = seed();
+        ((ObjectNode) seed.get("CH01").at("/scenes/0/options/0")).put("id", "X".repeat(65));
+        assertThat(SCHEMA.check(seed)).contains(
+                new ContentIssue("ERROR", "CH01", "D01_WORK", "options[0].id", "Mã dài quá 64 ký tự."));
+    }
+
     private static void refused(Consumer<ObjectNode> breakIt, String message) throws IOException {
         ObjectNode chapter = (ObjectNode) seed().get("CH01");
         breakIt.accept(chapter);
