@@ -4,6 +4,7 @@ import com.doan.game.DTO.request.GameChoiceRequest;
 import com.doan.game.DTO.request.GameDemoRequest;
 import com.doan.game.DTO.response.GameRunResponse;
 import com.doan.game.DTO.response.GameWalletResponse;
+import com.doan.game.DTO.response.LearnerReportResponse.Coins;
 import com.doan.game.entity.GameChoice;
 import com.doan.game.entity.GameRelease;
 import com.doan.game.entity.GameRun;
@@ -159,6 +160,13 @@ public class GameRunService {
     ReportRules.Facts reportFacts(GameRun run) {
         Content content = content(run.getRelease());
         return ReportRules.build(GamePlayer.replay(content, choices(run)).evidence(), content.rules(), content::recallAsk);
+    }
+
+    /** Xu theo ngày cho báo cáo. Bản phát hành đang có lượt chơi thì không bị cất đi nên lúc nào cũng tính lại được. */
+    @Transactional(readOnly = true)
+    public Coins coins(UUID runId) {
+        GameRun run = runRepo.findById(runId).orElseThrow();
+        return GamePlayer.coins(content(run.getRelease()), choices(run));
     }
 
     private GameRunResponse current(LearnerSlot slot, GameRun run) {

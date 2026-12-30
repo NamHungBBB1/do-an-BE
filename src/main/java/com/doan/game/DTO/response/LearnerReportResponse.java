@@ -1,6 +1,7 @@
 package com.doan.game.DTO.response;
 
 import com.doan.game.DTO.response.GameRunResponse.Picture;
+import com.doan.game.DTO.response.GameWalletResponse.Line;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import java.time.Instant;
 import java.util.List;
@@ -12,7 +13,7 @@ import java.util.UUID;
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record LearnerReportResponse(String state, Learner learner, Integer day, Instant finishedAt, Overall overall,
-                                    List<Section> sections, List<Card> cards, Remembered remembered) {
+                                    List<Section> sections, List<Card> cards, Remembered remembered, Coins coins) {
 
     public record Learner(UUID slotId, String displayName) {
     }
@@ -40,5 +41,13 @@ public record LearnerReportResponse(String state, Learner learner, Integer day, 
     /** Chuyện bé chọn lại tối ngày 14. {@code again}: SAME hoặc DIFFERENT. */
     @JsonInclude(JsonInclude.Include.ALWAYS)
     public record Remembered(int card, String again, String ask) {
+    }
+
+    /** Xu của bé qua các ngày, đủ mọi ngày kể cả ngày xu không đổi. {@code goal}: giá món mục tiêu. */
+    public record Coins(int goal, List<CoinDay> days) {
+    }
+
+    /** {@code in}, {@code out} gồm cả xu cho mượn và được trả lại; {@code end} là số xu cuối ngày; {@code lines} là từng lần xu đổi. */
+    public record CoinDay(int day, int in, int out, int end, List<Line> lines) {
     }
 }

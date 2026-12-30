@@ -1,6 +1,8 @@
 package com.doan.game.service.impl;
 
 import com.doan.game.DTO.response.GameWalletResponse;
+import com.doan.game.DTO.response.LearnerReportResponse.CoinDay;
+import com.doan.game.DTO.response.LearnerReportResponse.Coins;
 import com.doan.game.DTO.response.GameRunResponse;
 import com.doan.game.DTO.response.GameRunResponse.OptionView;
 import com.doan.game.DTO.response.GameRunResponse.Picture;
@@ -172,6 +174,22 @@ final class GamePlayer {
         GamePlayer player = new GamePlayer(content);
         Snapshot at = player.replay(choices, x -> null).snapshot;
         return new GameWalletResponse(goalName, player.goal, at.day, at.finished, at.coins, at.daysLeft, at.promises, player.ledger);
+    }
+
+    /** Xu theo từng ngày, từ ngày 1 tới ngày đang đứng. */
+    static Coins coins(Content content, List<Choice> choices) {
+        GameWalletResponse wallet = wallet(content, choices, null);
+        List<CoinDay> days = new ArrayList<>();
+        int end = 0;
+        for (int day = 1; day <= wallet.day(); day++) {
+            int today = day;
+            List<GameWalletResponse.Line> lines = wallet.lines().stream().filter(l -> l.day() == today).toList();
+            int in = lines.stream().mapToInt(l -> Math.max(l.amount(), 0)).sum();
+            int out = lines.stream().mapToInt(l -> Math.max(-l.amount(), 0)).sum();
+            end += in - out;
+            days.add(new CoinDay(day, in, out, end, lines));
+        }
+        return new Coins(wallet.goalCoins(), days);
     }
 
     private Replay replay(List<Choice> choices, Function<Snapshot, String> picker) {
@@ -430,7 +448,7 @@ final class GamePlayer {
     private void addCoins(Scene scene, List<Entry> entries) {
         for (Entry e : entries) {
             play.add(new PlayItem("COINS", scene.id, e.amount(), e.balanceAfter(), e.label(), null, null, null, null, null, null));
-            ledger.add(new GameWalletResponse.Line(scene.json.path("day").asInt(), e.amount(), e.balanceAfter(), e.label()));
+            ledger.add(new GameWalletResponse.Line(scene.json.path("day").asInt(), text(scene.json, "title"), e.amount(), e.balanceAfter(), e.label()));
         }
     }
 
