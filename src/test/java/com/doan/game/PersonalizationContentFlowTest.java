@@ -10,6 +10,7 @@ import com.doan.game.repository.ChapterRepository;
 import com.doan.game.repository.GameReleaseRepository;
 import com.doan.game.repository.ReleaseChapterRepository;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -19,7 +20,6 @@ import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.RequestPostProcessor;
 
-import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Map;
 
@@ -42,6 +42,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class PersonalizationContentFlowTest {
 
     @Autowired MockMvc mvc;
+    @Autowired com.doan.game.service.ContentService contentService;
     @Autowired AccountRepository accountRepo;
     @Autowired AccountRoleRepository accountRoleRepo;
     @Autowired ReleaseChapterRepository releaseChapterRepo;
@@ -71,6 +72,7 @@ class PersonalizationContentFlowTest {
     }
 
     @Test
+    @Disabled("Game cũ: khuôn cũ không gửi duyệt được nữa. Xoá cùng phần cá nhân hoá.")
     void brokenVariantOnlyWarnsAndDoesNotBlockSubmit() throws Exception {
         var admin = admin();
         mvc.perform(put("/api/studio/chapters/CH01/draft").with(admin).contentType(MediaType.APPLICATION_JSON)
@@ -87,6 +89,7 @@ class PersonalizationContentFlowTest {
     }
 
     @Test
+    @Disabled("Game cũ: khuôn cũ không gửi duyệt được nữa. Xoá cùng phần cá nhân hoá.")
     void tokenInScoringFieldStillBlocksSubmit() throws Exception {
         var admin = admin();
         String broken = chapter("\"text\":\"Cậu ấy muốn {{item}} giá 250.000đ\"")
@@ -101,16 +104,15 @@ class PersonalizationContentFlowTest {
     }
 
     @Test
-    void publicChapterIsTheComposedBaseVersion() throws Exception {
+    void chapterWithoutLabelsIsTheComposedBaseVersion() throws Exception {
         String v = ContentTestSupport.publishFresh(mvc, admin(), repos(),
                 Map.of("CH01", chapter("\"text\":\"Cậu ấy muốn {{item}} giá 250.000đ\"")), "ca nhan hoa");
-        var res = mvc.perform(get("/api/content/releases/" + v + "/chapters/CH01"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.result.scenes[0].text").value("chiếc tai nghe giảm còn 250.000đ"))
-                .andExpect(jsonPath("$.result.scenes[0].background").value("https://cdn.test.local/a/bg1.webp"))
-                .andExpect(jsonPath("$.result.scenes[1].options[0].text").value("Mua chiếc tai nghe"))
-                .andExpect(jsonPath("$.result.releaseVersion").value(v))
-                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        var chapter = contentService.releaseChapterFor(v, "CH01", Map.of());
+        assertThat(chapter.at("/scenes/0/text").asText()).isEqualTo("chiếc tai nghe giảm còn 250.000đ");
+        assertThat(chapter.at("/scenes/0/background").asText()).isEqualTo("https://cdn.test.local/a/bg1.webp");
+        assertThat(chapter.at("/scenes/1/options/0/text").asText()).isEqualTo("Mua chiếc tai nghe");
+        assertThat(chapter.path("releaseVersion").asText()).isEqualTo(v);
+        String res = chapter.toString();
         assertThat(res).doesNotContain("{{").doesNotContain("\"personalization\"").doesNotContain("\"variants\"").doesNotContain("voiceReady");
         // Đóng băng: bản phát hành lưu sẵn danh sách khoá giọng (rỗng ở test) → phục vụ không cần hỏi DB.
         assertThat(releaseChapterRepo.findAll().get(0).getContent()).contains("\"voiceReady\"");

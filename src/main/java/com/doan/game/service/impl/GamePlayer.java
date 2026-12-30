@@ -21,6 +21,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
@@ -43,6 +44,7 @@ final class GamePlayer {
     /** Nội dung một bản phát hành, đã xếp theo ngày + thứ tự. Không đổi nên dùng chung được giữa các lượt. */
     static final class Content {
         private final List<Scene> scenes = new ArrayList<>();
+        private final List<String> workScenes;
         private final JsonNode rules;
 
         Content(Iterable<JsonNode> chapters, JsonNode rules) {
@@ -53,11 +55,17 @@ final class GamePlayer {
                 }
             }
             scenes.sort(Comparator.<Scene>comparingInt(s -> s.json.path("day").asInt()).thenComparingInt(s -> s.json.path("order").asInt()));
+            workScenes = workScenes();
         }
 
         private Content(List<Scene> scenes, JsonNode rules) {
             this.scenes.addAll(scenes);
             this.rules = rules;
+            workScenes = workScenes();
+        }
+
+        private List<String> workScenes() {
+            return scenes.stream().map(Scene::id).filter(id -> WORK.matcher(id).matches()).toList();
         }
 
         /** Chỉ ngày 1, cho khách chơi thử. */
@@ -121,7 +129,15 @@ final class GamePlayer {
     }
 
     static Replay replay(Content content, List<Choice> choices) {
-        return new GamePlayer(content).replay(choices);
+        return new GamePlayer(content).replay(choices, at -> null);
+    }
+
+    /**
+     * Chơi tiếp từ {@code choices}, mỗi câu hỏi bấm nút {@code picker} trả về, cho tới khi nó trả null hoặc hết game. Các nút đã bấm
+     * được ghi thêm vào {@code choices}. Một lượt tính duy nhất, không tính lại từ đầu sau mỗi nút.
+     */
+    static Snapshot autoplay(Content content, List<Choice> choices, Function<Snapshot, String> picker) {
+        return new GamePlayer(content).replay(choices, picker).snapshot;
     }
 
     /** Nhận một lựa chọn. Không sửa {@code choices}; người gọi ghi {@link Posted#saved()} trong cùng transaction. */
@@ -140,7 +156,7 @@ final class GamePlayer {
         return new Posted(after.snapshot, new Choice(sceneId, optionId, after.evidence.get(step).coinsAfter, ms));
     }
 
-    private Replay replay(List<Choice> choices) {
+    private Replay replay(List<Choice> choices, Function<Snapshot, String> picker) {
         List<Evidence> evidence = new ArrayList<>();
         boolean drifted = false;
         Map<String, int[]> tally = new HashMap<>(); // thước đo → { số lần nghiêng, số lần đo }
@@ -184,7 +200,10 @@ final class GamePlayer {
                     return new OptionView(id, text(o, "text"), text(o, "think"), recall ? pictures.get(id) : null,
                             price, daysLeft(run.coins - price) - now);
                 }).toList();
-                return new Replay(snapshot(scene, new Question(scene.id, text(s, "question"), buttons)), evidence, drifted);
+                Snapshot here = snapshot(scene, new Question(scene.id, text(s, "question"), buttons));
+                String pick = picker.apply(here);
+                if (pick == null) return new Replay(here, evidence, drifted);
+                choices.add(new Choice(scene.id, pick, null, null));
             }
 
             Choice row = choices.get(step);
@@ -299,14 +318,15 @@ final class GamePlayer {
     /** Ảnh của cả ngày đang đứng, đủ mọi nhánh nên không lộ nhánh nào sẽ xảy ra. */
     private List<String> preload(int day) {
         Set<String> urls = new LinkedHashSet<>();
+        List<String> looks = looks();
         for (Scene s : content.scenes) {
             if (s.json.path("day").asInt() != day) continue;
             List<JsonNode> beats = list(s.json.path("beats"));
             s.json.path("options").forEach(o -> beats.addAll(list(o.path("result"))));
             for (JsonNode beat : beats) {
                 for (JsonNode c : beat.path("cases")) {
-                    if (c.hasNonNull("art")) urls.add(url(s, c.get("art").asText()));
-                    c.path("cast").forEach(a -> urls.add(url(s, a.path("asset").asText())));
+                    if (c.hasNonNull("art")) urls.add(url(s, c.get("art").asText(), looks));
+                    c.path("cast").forEach(a -> urls.add(url(s, a.path("asset").asText(), looks)));
                 }
             }
         }
@@ -317,9 +337,7 @@ final class GamePlayer {
     /** Một ngày kiếm được 4 xu mẹ cho + công buổi gần nhất (mẹ 3, quán 6, quán lúc mất chỗ 4); chưa làm buổi nào thì lấy công phụ mẹ. */
     private int daysLeft(int coins) {
         String last = null;
-        for (Scene s : content.scenes) {
-            if (WORK.matcher(s.id).matches() && run.choice.containsKey(s.id)) last = run.choice.get(s.id);
-        }
+        for (String id : content.workScenes) last = run.choice.getOrDefault(id, last);
         int wage = 3;
         if ("SHOP".equals(last)) wage = GameEngine.counter(GameEngine.byKey(rules.path("counters"), "shop-replaced"), run) > 0 ? 4 : 6;
         return Math.max(0, -Math.floorDiv(coins - goal, 4 + wage));
@@ -328,6 +346,7 @@ final class GamePlayer {
     /** Chọn nhánh, thay ảnh đúng nón / túi, điền số thật vào lời. */
     private List<PlayItem> resolve(JsonNode beats, Scene scene, State run, Integer paid) {
         List<PlayItem> out = new ArrayList<>();
+        List<String> looks = looks();
         for (JsonNode beat : beats) {
             JsonNode c = firstCase(beat.path("cases"), run, paid);
             if (c == null) continue;
@@ -336,11 +355,11 @@ final class GamePlayer {
                 if (!GameEngine.test(actor.get("if"), run, rules, paid)) continue;
                 ObjectNode a = actor.deepCopy();
                 a.remove(List.of("if", "asset"));
-                cast.add(a.put("url", url(scene, actor.path("asset").asText())));
+                cast.add(a.put("url", url(scene, actor.path("asset").asText(), looks)));
             }
             String art = text(c, "art");
             out.add(new PlayItem("BEAT", scene.id, null, null, null, scene.json.path("day").asInt(), text(scene.json, "period"),
-                    art == null ? null : url(scene, art), text(c, "speaker"), fill(c.path("text").asText()), cast));
+                    art == null ? null : url(scene, art, looks), text(c, "speaker"), fill(c.path("text").asText()), cast));
         }
         return out;
     }
@@ -350,8 +369,8 @@ final class GamePlayer {
         return null;
     }
 
-    /** Có nón và túi: thử ảnh _NT, rồi _N, rồi _T, rồi ảnh gốc. */
-    private String url(Scene scene, String asset) {
+    /** Đuôi ảnh cần thử theo thứ tự. Có nón và túi: NT, N, T. */
+    private List<String> looks() {
         StringBuilder all = new StringBuilder();
         List<String> tries = new ArrayList<>();
         for (JsonNode look : rules.path("looks")) {
@@ -360,7 +379,12 @@ final class GamePlayer {
             tries.add(look.path("key").asText());
         }
         tries.add(0, all.toString());
-        for (String look : tries) {
+        return tries;
+    }
+
+    /** Thử ảnh theo từng đuôi, không có thì ảnh gốc. */
+    private static String url(Scene scene, String asset, List<String> looks) {
+        for (String look : looks) {
             String url = text(scene.assets, asset + "_" + look);
             if (url != null) return url;
         }

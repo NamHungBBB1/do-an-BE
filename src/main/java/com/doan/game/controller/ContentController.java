@@ -18,8 +18,8 @@ import java.util.concurrent.TimeUnit;
  * Nội dung game cho FE — CÔNG KHAI (Hưng chốt 08/10: nội dung không bí mật, thứ thu tiền là báo cáo và
  * chỉ số). Tầng này MỎNG: nhận, gọi service, trả về.
  *
- * FE: GET /current → version → GET /releases/{version}/chapters/{code} → nhận đúng object
- * chapterNV2GameData như file data cũ, thêm releaseVersion. Có version trong URL nên trả
+ * FE: GET /current → version → GET /releases/{version}/chapters/{code} → tên chương, ngày, releaseVersion; KHÔNG có cảnh
+ * (bé nhận từng đoạn qua /api/play/run). Có version trong URL nên trả
  * Cache-Control immutable: trình duyệt / CDN giữ mãi, bản mới là URL mới.
  */
 @RestController

@@ -432,12 +432,8 @@ class PlayFlowTest {
                         .replace("end2", "end3"))).andExpect(status().isOk());
         ContentTestSupport.approve(new ContentTestSupport.Repos(releaseChapterRepo, releaseRepo, draftRepo, chapterRepo),
                 "CH03", com.doan.game.enums.ChangeClass.MAJOR, true);
-        String longer = new com.fasterxml.jackson.databind.ObjectMapper().readTree(mvc.perform(post("/api/studio/releases")
-                                .with(admin).contentType(MediaType.APPLICATION_JSON).content("{\"note\":\"them chuong 3\"}"))
-                        .andExpect(status().isOk())
-                        .andExpect(jsonPath("$.result.chapters.length()").value(3))
-                        .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8))
-                .path("result").path("version").asText();
+        String longer = ContentTestSupport.releaseLegacy(mvc, new ContentTestSupport.Repos(
+                releaseChapterRepo, releaseRepo, draftRepo, chapterRepo), "them chuong 3");
         try {
             mvc.perform(get("/api/play/state").header("Authorization", "Bearer " + child))
                     .andExpect(jsonPath("$.result.releaseVersion").value(longer))
@@ -562,9 +558,9 @@ class PlayFlowTest {
                 .andExpect(jsonPath("$.result.scenes[0].text").value("đôi giày giảm còn 250.000đ"))
                 .andExpect(jsonPath("$.result.scenes[0].speaker").value("An (nữ)"))
                 .andExpect(jsonPath("$.result.releaseVersion").value(v));
-        // Đường công khai vẫn là bản gốc.
+        // Đường công khai không trả cảnh.
         mvc.perform(get("/api/content/releases/" + v + "/chapters/CH01"))
-                .andExpect(jsonPath("$.result.scenes[0].text").value("chiếc tai nghe giảm còn 250.000đ"));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.result.scenes").doesNotExist());
         // Người lớn không vào cổng trẻ.
         mvc.perform(get("/api/play/personalization").header("Authorization", "Bearer " + parent))
                 .andExpect(status().isForbidden());

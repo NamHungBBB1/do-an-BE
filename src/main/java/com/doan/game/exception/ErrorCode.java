@@ -121,6 +121,8 @@ public enum ErrorCode {
     RELEASE_ARCHIVED(6012, "Bản này đã được cất đi. Hãy Lấy lại ở mục Đã cất đi rồi lùi về.", HttpStatus.CONFLICT),
     ARCHIVE_STATE_CONFLICT(6013, "Mục lưu trữ đang ở trạng thái không cho thao tác này", HttpStatus.CONFLICT),
     ARCHIVE_DISABLED(6014, "Chức năng lưu trữ đang tắt", HttpStatus.CONFLICT),
+    DRAFT_CHANGED(6015, "Có người vừa lưu bản mới hơn", HttpStatus.CONFLICT),
+    RELEASE_INCOMPLETE(6016, "Một bản phát hành phải đủ 4 chương đã duyệt", HttpStatus.CONFLICT),
 
     // 7xxx — chơi game, lưu tiến độ (Hưng chốt 12/10).
     RELEASE_CHAPTER_NOT_FOUND(7001, "Bản phát hành không có chương này", HttpStatus.NOT_FOUND),

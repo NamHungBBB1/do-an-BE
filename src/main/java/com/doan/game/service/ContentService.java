@@ -1,12 +1,14 @@
 package com.doan.game.service;
 
 import com.doan.game.DTO.request.CreateReleaseRequest;
+import com.doan.game.DTO.request.GamePreviewRequest;
 import com.doan.game.DTO.request.RecallReleaseRequest;
 import com.doan.game.DTO.request.ReviewDraftRequest;
 import com.doan.game.DTO.request.SubmitDraftRequest;
 import com.doan.game.DTO.response.ChapterSummaryResponse;
 import com.doan.game.DTO.response.DraftContentResponse;
 import com.doan.game.DTO.response.DraftSavedResponse;
+import com.doan.game.DTO.response.GamePreviewResponse;
 import com.doan.game.DTO.response.ReleasePlanResponse;
 import com.doan.game.DTO.response.DraftSummaryResponse;
 import com.doan.game.DTO.response.ReleaseSummaryResponse;
@@ -30,22 +32,25 @@ public interface ContentService {
 
     List<ReleaseSummaryResponse> listReleases();
 
-    /** JSON chương trong một phiên bản, {{ASSET_BASE}} đã thay bằng tiền tố kho file. 1003 nếu không có. */
+    /** Tên chương và ngày trong một phiên bản, KHÔNG có cảnh: bé nhận từng đoạn qua /api/play/run. 1003 nếu không có. */
     JsonNode releaseChapter(String version, String code);
 
-    /** Như {@link #releaseChapter} nhưng ghép theo nhãn cá nhân hoá của trẻ (spec 11/11), kèm {@code variantKey}. */
+    /** Game CŨ: JSON chương đủ cảnh, ghép theo nhãn cá nhân hoá của trẻ, kèm {@code variantKey}. Chương days-1 → 1003. */
     JsonNode releaseChapterFor(String version, String code, java.util.Map<String, String> labels);
 
     /** Như trên nhưng theo bản hiện tại. */
     JsonNode currentChapter(String code);
 
     /**
-     * Editor / ADMIN lưu nháp cho chương (tạo Chapter nếu chưa có). Kiểm cấu trúc: scene id không trùng, mọi next trỏ
-     * cảnh có thật. Nháp đang SUBMITTED thì 6003; nháp REJECTED / APPROVED lưu lại thì về DRAFT, revision tăng.
+     * Editor / ADMIN lưu nháp cho CH01–CH04 (tạo Chapter nếu chưa có). Sai kiểu dữ liệu → 1001; lỗi khác vẫn lưu, trả trong
+     * {@code issues}. {@code baseRevision} khác bản trên máy chủ → 6015, null thì không kiểm. Nháp đang SUBMITTED thì 6003; nháp REJECTED / APPROVED lưu lại thì về DRAFT, revision tăng.
      */
-    DraftSavedResponse saveDraft(UUID callerId, String code, JsonNode content);
+    DraftSavedResponse saveDraft(UUID callerId, String code, Integer baseRevision, JsonNode content);
 
-    /** Bộ khuôn nội dung (24/10, K1): loại cảnh, trường, chỉ số, điều kiện, loại mini-game — Studio dựng form từ đây. */
+    /** Chơi thử nháp đã lưu của cả bốn chương, không ghi gì. Nháp lỗi tới mức không chạy được → 1001. */
+    GamePreviewResponse preview(GamePreviewRequest req);
+
+    /** Khuôn cảnh days-1 kèm {@code rules} (thước đo, khoản treo, bộ đếm). */
     JsonNode sceneSchema();
 
     /** Nháp mới nhất của một chương kèm JSON ({{ASSET_BASE}} đã thay) — Editor sửa tiếp, Reviewer chơi thử. 1003 nếu chưa có. */
@@ -71,7 +76,7 @@ public interface ContentService {
 
     /**
      * Manager / ADMIN: gom nháp APPROVED (không có → 6005; nháp do chính mình sửa → 6007) cùng các chương còn lại của
-     * bản hiện tại thành phiên bản mới, đặt làm hiện tại; nháp đã vào bản → RELEASED. Số hiệu tính từ loại cao nhất
+     * bản hiện tại thành phiên bản mới (đủ CH01–CH04, thiếu → 6016; còn ERROR hoặc chơi máy hỏng → 1001), đặt làm hiện tại; nháp đã vào bản → RELEASED. Số hiệu tính từ loại cao nhất
      * (chương mới = MAJOR) trên bản lớn nhất từng có; client gửi version lệch → 6004.
      */
     ReleaseSummaryResponse publish(UUID callerId, CreateReleaseRequest req);

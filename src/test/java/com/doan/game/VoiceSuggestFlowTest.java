@@ -76,10 +76,10 @@ class VoiceSuggestFlowTest {
     @Test
     void oneCallPerChapterOnlyRiskyLines() throws Exception {
         RequestPostProcessor admin = as(Role.ADMIN, "SCOPE_ADMIN");
-        mvc.perform(put("/api/studio/chapters/CH09/draft").with(admin).contentType(MediaType.APPLICATION_JSON).content(CHAPTER))
+        mvc.perform(put("/api/studio/chapters/CH04/draft").with(admin).contentType(MediaType.APPLICATION_JSON).content(CHAPTER))
                 .andExpect(status().isOk());
         // chưa có khoá → 409 / 9003, không gọi AI
-        mvc.perform(post("/api/studio/chapters/CH09/voice/suggest").with(admin))
+        mvc.perform(post("/api/studio/chapters/CH04/voice/suggest").with(admin))
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value(9003));
         verify(ai, never()).generateJson(any(), anyString(), anyString());
 
@@ -96,7 +96,7 @@ class VoiceSuggestFlowTest {
                   {"sceneId":"s2","spokenText":"Con sẽ để dành một nửa."}
                 ]}""");
 
-        mvc.perform(post("/api/studio/chapters/CH09/voice/suggest").with(as(Role.GAME_EDITOR, "SCOPE_GAME_EDITOR")))
+        mvc.perform(post("/api/studio/chapters/CH04/voice/suggest").with(as(Role.GAME_EDITOR, "SCOPE_GAME_EDITOR")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.result.source").value("GEMINI"))
                 .andExpect(jsonPath("$.result.model").value("gemini-test"))
@@ -117,9 +117,9 @@ class VoiceSuggestFlowTest {
     void chapterWithoutRiskyLinesCostsNoCall() throws Exception {
         RequestPostProcessor admin = as(Role.ADMIN, "SCOPE_ADMIN");
         String plain = CHAPTER.replace("500.000đ", "nhiều tiền").replace("Mã OTP", "Mã xác thực");
-        mvc.perform(put("/api/studio/chapters/CH09/draft").with(admin).contentType(MediaType.APPLICATION_JSON).content(plain))
+        mvc.perform(put("/api/studio/chapters/CH04/draft").with(admin).contentType(MediaType.APPLICATION_JSON).content(plain))
                 .andExpect(status().isOk());
-        mvc.perform(post("/api/studio/chapters/CH09/voice/suggest").with(admin))
+        mvc.perform(post("/api/studio/chapters/CH04/voice/suggest").with(admin))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.result.aiCalls").value(0))
                 .andExpect(jsonPath("$.result.suggestions.length()").value(0));

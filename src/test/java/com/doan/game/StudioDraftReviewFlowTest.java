@@ -7,7 +7,10 @@ import com.doan.game.repository.AccountRepository;
 import com.doan.game.repository.AccountRoleRepository;
 import com.doan.game.repository.ChapterDraftRepository;
 import com.doan.game.repository.ChapterRepository;
+import com.doan.game.repository.GameReleaseRepository;
+import com.doan.game.repository.ReleaseChapterRepository;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -34,13 +37,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * Editor lưu nháp → gửi duyệt (đề xuất loại PATCH / MINOR / MAJOR) → Reviewer trả về kèm lý do hoặc duyệt
  * (xác nhận loại); không ai duyệt bản mình sửa, kể cả ADMIN (6002); nháp đang chờ duyệt thì không lưu đè
  * được (6003); sửa nháp đã duyệt thì phiếu duyệt hết giá trị, về DRAFT. Vai thật ghi vào account_role vì
- * service tra DB. Dùng chương CH42 riêng và dọn sau mỗi ca: publish() của test khác gom MỌI nháp vào bản.
+ * service tra DB.
  */
 @SpringBootTest(properties = "spring.jpa.properties.hibernate.hbm2ddl.halt_on_error=true")
 @AutoConfigureMockMvc
 class StudioDraftReviewFlowTest {
 
-    private static final String CODE = "CH42";
+    private static final String CODE = "CH01";
     private static final String BASE = "/api/studio/chapters/" + CODE;
 
     @Autowired MockMvc mvc;
@@ -48,14 +51,14 @@ class StudioDraftReviewFlowTest {
     @Autowired AccountRoleRepository accountRoleRepo;
     @Autowired ChapterRepository chapterRepo;
     @Autowired ChapterDraftRepository draftRepo;
+    @Autowired GameReleaseRepository releaseRepo;
+    @Autowired ReleaseChapterRepository releaseChapterRepo;
 
+    /** Các lớp test dùng chung một H2: dọn trước để không dính nháp của lớp khác, dọn sau để không để lại nháp đã duyệt. */
+    @BeforeEach
     @AfterEach
-    void removeTestChapter() {
-        chapterRepo.findByCode(CODE).ifPresent(c -> {
-            draftRepo.deleteAll(draftRepo.findAll().stream()
-                    .filter(d -> d.getChapter().getId().equals(c.getId())).toList());
-            chapterRepo.delete(c);
-        });
+    void wipeContent() {
+        new ContentTestSupport.Repos(releaseChapterRepo, releaseRepo, draftRepo, chapterRepo).wipe();
     }
 
     @Test
@@ -156,10 +159,8 @@ class StudioDraftReviewFlowTest {
 
     // ------------------------------------------------------------------ helpers
     private ResultActions saveDraft(RequestPostProcessor who, String title) throws Exception {
-        return mvc.perform(put(BASE + "/draft").with(who).contentType(MediaType.APPLICATION_JSON).content("""
-                {"id":"chapter-42","title":"%s",
-                 "scenes":[{"id":"intro","type":"dialogue","text":"Chao","nextSceneId":"end"},{"id":"end","type":"ending"}]}
-                """.formatted(title)));
+        return mvc.perform(put(BASE + "/draft").with(who).contentType(MediaType.APPLICATION_JSON)
+                .content(ContentTestSupport.seedChapter(CODE).put("title", title).toString()));
     }
 
     private ResultActions submit(RequestPostProcessor who, String changeClass, String note) throws Exception {

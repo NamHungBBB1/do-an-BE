@@ -499,10 +499,8 @@ class ReportFlowTest {
         assertThat(res.getStatus()).as(res.getContentAsString(StandardCharsets.UTF_8)).isEqualTo(200);
         ContentTestSupport.approve(new ContentTestSupport.Repos(releaseChapterRepo, releaseRepo, draftRepo, chapterRepo),
                 "CH01", com.doan.game.enums.ChangeClass.MAJOR, true);
-        String body = mvc.perform(post("/api/studio/releases").with(admin()).contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"note\":\"doi nhan\"}"))
-                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
-        return MAPPER.readTree(body).path("result").path("version").asText();
+        return ContentTestSupport.releaseLegacy(mvc, new ContentTestSupport.Repos(releaseChapterRepo, releaseRepo, draftRepo,
+                chapterRepo), "doi nhan");
     }
 
     // ------------------------------------------------------------------ 8. hậu trắc NONE + bản tổng kết

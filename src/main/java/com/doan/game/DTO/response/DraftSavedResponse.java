@@ -3,8 +3,9 @@ package com.doan.game.DTO.response;
 import java.util.List;
 
 /**
- * Lưu nháp xong (24/10, K1): như ChapterSummaryResponse + cảnh báo của bộ khuôn — dạng CŨ được chấp nhận tạm (điều kiện chuỗi,
- * mini-game thiếu kind, chỉ số ngoài khuôn…). Studio hiện danh sách này để editor chuyển dần; lỗi thật thì 400 / 1001, không tới đây.
+ * Lưu nháp xong. {@code revision}: gửi lại làm baseRevision ở lần lưu sau. {@code issues}: lỗi còn lại của cả bốn chương.
+ * {@code warnings}: cảnh báo cá nhân hoá của game cũ, gỡ cùng phần cá nhân hoá.
  */
-public record DraftSavedResponse(String code, int chapterNumber, String title, List<String> warnings) {
+public record DraftSavedResponse(String code, int chapterNumber, String title, int revision,
+                                 List<ContentIssue> issues, List<String> warnings) {
 }

@@ -1059,9 +1059,13 @@ class ArchiveFlowTest {
 
         // Phát hành: nháp đã duyệt, tệp bị cất trước lúc bấm phát hành.
         String last = file("a", 63);
-        mvc.perform(put("/api/studio/chapters/CH04/draft").with(admin).contentType(MediaType.APPLICATION_JSON)
-                .content(chapter("Chương 4", last))).andExpect(status().isOk());
-        ContentTestSupport.approve(repos, "CH04", ChangeClass.MAJOR, true);
+        for (String code : List.of("CH01", "CH02", "CH03", "CH04")) {
+            var content = ContentTestSupport.seedChapter(code);
+            if (code.equals("CH04")) content.withObject("/assets").put("BG_THU", "{{ASSET_BASE}}/" + last);
+            mvc.perform(put("/api/studio/chapters/" + code + "/draft").with(admin).contentType(MediaType.APPLICATION_JSON)
+                    .content(content.toString())).andExpect(status().isOk());
+            ContentTestSupport.approve(repos, code, ChangeClass.MAJOR, true);
+        }
         seed(ArchiveKind.IMAGE, last, ArchiveState.ARCHIVED, null);
         long releases = releaseRepo.count();
         conflict6011(post("/api/studio/releases").contentType(MediaType.APPLICATION_JSON).content("{}"), last, text);
@@ -1274,8 +1278,7 @@ class ArchiveFlowTest {
                 .contentType(MediaType.APPLICATION_JSON).content(content)).andReturn().getResponse();
         assertThat(res.getStatus()).as(res.getContentAsString(StandardCharsets.UTF_8)).isEqualTo(200);
         ContentTestSupport.approve(repos, code, ChangeClass.PATCH, true);
-        return result(mvc.perform(post("/api/studio/releases").with(admin).contentType(MediaType.APPLICATION_JSON)
-                .content("{}")).andExpect(status().isOk())).path("version").asText();
+        return ContentTestSupport.releaseLegacy(mvc, repos, null);
     }
 
     private static String chapter(String title, String path) {
