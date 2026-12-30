@@ -20,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-CHAPTERS_DIR = REPO / "src" / "test" / "resources" / "content"   # CH01–CH03, same files ContentSchemaTest validates
+CHAPTERS_FILE = REPO / "src" / "test" / "resources" / "game" / "games.json"   # "seed": CH01–CH04, same data the tests play
 DOMAIN = "demo.test"   # RFC 2606 reserved: mail can never reach a real person
 STAFF = [("admin", "Demo Admin", None), ("editor", "Demo Editor", "GAME_EDITOR"),
          ("reviewer", "Demo Reviewer", "GAME_REVIEWER"), ("manager", "Demo Manager", "GAME_MANAGER")]
@@ -95,30 +95,15 @@ def internal_login(ctx, email):
                                                   body={"email": email, "password": ctx.password}))["accessToken"]
 
 
-def first_try_batch(chapter, number, version):
-    """Plays the chapter the way a child would: first option of each choice group; mini-games answered right,
-    except one Needs/Wants card deliberately wrong so the adult report shows a mistake."""
-    choices, games, seen = [], [], set()
-    for s in chapter["scenes"]:
-        if s["type"] == "choice" and s.get("options"):
-            group = s.get("choiceGroup") or s["id"]
-            if group not in seen:
-                seen.add(group)
-                choices.append({"sceneId": s["id"], "optionId": s["options"][0]["id"]})
-        game = s.get("game") or {}
-        if s["type"] == "minigame" and game.get("items"):        # Needs / Wants cards
-            for i, item in enumerate(game["items"]):
-                wrong = i == len(game["items"]) - 1
-                chosen = ("NEEDS" if item["category"] == "WANTS" else "WANTS") if wrong else item["category"]
-                games.append({"gameId": game["id"], "itemId": item["id"], "chosen": chosen})
-        elif s["type"] == "minigame" and game.get("dropZones"):  # budget envelopes
-            by_value = {d["value"]: d["id"] for d in game.get("draggables", [])}
-            for z in game["dropZones"]:
-                if z.get("expectedValue") in by_value:
-                    games.append({"gameId": game["id"], "itemId": z["id"], "chosen": by_value[z["expectedValue"]]})
-    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    return {"chapter": number, "attemptIndex": 1, "releaseVersion": version,
-            "choices": choices, "miniGames": games, "finishedAt": now}
+def play_to_the_end(ctx, token):
+    """Plays the 14 days the way a child would: always the first option the child can afford."""
+    run = must("bắt đầu chơi", call(ctx.base, "POST", "/api/play/run", token))
+    while not run["finished"]:
+        q = run["question"]
+        pick = next(o for o in q["options"] if o["price"] <= run["coins"])
+        run = must(f"chọn bước {run['step']}", call(ctx.base, "POST", "/api/play/choice", token, {
+            "step": run["step"], "sceneId": q["sceneId"], "optionId": pick["id"], "thinkMs": 4000}))
+    return run
 
 
 def pin():
@@ -154,12 +139,9 @@ def main():
     editor, reviewer, manager = (internal_login(ctx, f"{x}@{DOMAIN}") for x in ("editor", "reviewer", "manager"))
 
     # 2. Content: editor saves + submits, reviewer approves, manager publishes (the real PR C flow).
-    chapter_files = sorted(CHAPTERS_DIR.glob("CH*.json"))
-    chapters = {}
-    for f in chapter_files:
-        code = f.stem.upper()
-        chapters[code] = json.loads(f.read_text(encoding="utf-8"))
-        must("lưu nháp " + code, call(ctx.base, "PUT", f"/api/studio/chapters/{code}/draft", editor, chapters[code]))
+    chapters = {c["id"]: c for c in json.loads(CHAPTERS_FILE.read_text(encoding="utf-8"))["seed"]}
+    for code, chapter in chapters.items():
+        must("lưu nháp " + code, call(ctx.base, "PUT", f"/api/studio/chapters/{code}/draft", editor, chapter))
         must("gửi duyệt " + code, call(ctx.base, "POST", f"/api/studio/chapters/{code}/submit", editor,
                                        {"changeClass": "MAJOR", "note": "chương mới (demo)"}))
         must("duyệt " + code, call(ctx.base, "POST", f"/api/studio/chapters/{code}/review", reviewer, {"pass": True}))
@@ -169,30 +151,27 @@ def main():
     # 3. Parent: PARENT plan granted by admin (no payment), family group, 2 child slots.
     parent = make_account(ctx, "parent", "Demo Parent")
     must("cấp gói PARENT", call(ctx.base, "POST", "/api/entitlements/grant", admin,
-                                {"accountId": parent["id"], "kind": "PARENT", "months": 3, "reason": "demo seed"}))
+                                {"accountId": parent["id"], "kind": "PARENT", "reason": "demo seed"}))
     family = must("mở nhóm gia đình", call(ctx.base, "POST", "/api/groups", parent["token"],
                                            {"name": "Nhà demo", "context": "FAMILY"}))
     kids = [("Bé An", pin()), ("Bé Bình", pin())]
     family_slots = must("mở 2 slot gia đình", call(ctx.base, "POST", "/api/slots/bulk", parent["token"], {"slots": [
-        {"groupId": family["id"], "displayName": n, "pin": p} for n, p in kids]}))
+        {"groupId": family["id"], "displayName": n, "pin": p, "goalName": "Đôi giày đá banh"} for n, p in kids]}))
 
     # 4. Teacher: TEACHER plan, CLASS group, consent BEFORE slots (BE enforces 5003), 3 student slots.
     teacher = make_account(ctx, "teacher", "Demo Teacher")
     must("cấp gói TEACHER", call(ctx.base, "POST", "/api/entitlements/grant", admin,
-                                 {"accountId": teacher["id"], "kind": "TEACHER", "months": 3, "reason": "demo seed"}))
-    klass = must("mở lớp", call(ctx.base, "POST", "/api/groups", teacher["token"], {"name": "Lớp 8A demo", "context": "CLASS"}))
+                                 {"accountId": teacher["id"], "kind": "TEACHER", "reason": "demo seed"}))
+    klass = must("mở lớp", call(ctx.base, "POST", "/api/groups", teacher["token"], {"name": "Lớp 8A demo", "context": "CLASS", "plannedSize": 5}))
     must("xác nhận đồng ý phụ huynh", call(ctx.base, "POST", f"/api/groups/{klass['id']}/consent", teacher["token"]))
     students = [("Minh", pin()), ("Lan", pin()), ("Huy", pin())]
     class_slots = must("mở 3 slot lớp", call(ctx.base, "POST", "/api/slots/bulk", teacher["token"], {"slots": [
-        {"groupId": klass["id"], "displayName": n, "pin": p} for n, p in students]}))
+        {"groupId": klass["id"], "displayName": n, "pin": p, "goalName": "Quả bóng rổ"} for n, p in students]}))
 
-    # 5. Bé An finishes CH01 + CH02 so the adult report has numbers.
+    # 5. Bé An plays all 14 days so the adult report has content.
     an = must("Bé An đăng nhập", call(ctx.base, "POST", "/api/slots/login",
                                       body={"code": family_slots[0]["code"], "pin": kids[0][1]}))["accessToken"]
-    numbers = {c["code"]: c["chapterNumber"] for c in rel["chapters"]}
-    for code in ("CH01", "CH02"):
-        must("chơi " + code, call(ctx.base, "POST", "/api/play/chapter", an,
-                                  first_try_batch(chapters[code], numbers[code], version)))
+    played = play_to_the_end(ctx, an)
 
     # 6. One class quiz from 3 demo questions; student Minh submits it.
     must("nhập câu hỏi demo", call(ctx.base, "POST", "/api/admin/questions/import", admin, [
@@ -212,14 +191,17 @@ def main():
     # 7. Verify through the app's own state, not through our log.
     cur = must("đọc bản hiện tại", call(ctx.base, "GET", "/api/content/current"))
     report = must("báo cáo Bé An", call(ctx.base, "GET", f"/api/slots/{family_slots[0]['id']}/report", parent["token"]))
+    results = must("kết quả đề", call(ctx.base, "GET", f"/api/quizzes/{quiz['id']}/results", teacher["token"]))
     class_report = must("báo cáo lớp", call(ctx.base, "GET", f"/api/groups/{klass['id']}/report", teacher["token"]))
     problems = []
-    if cur["version"] != version or len(cur["chapters"]) != len(chapter_files):
+    if cur["version"] != version or len(cur["chapters"]) != len(chapters):
         problems.append(f"bản hiện tại {cur['version']} có {len(cur['chapters'])} chương")
-    if report["progress"]["completedChapters"] != 2 or not report["indicators"]:
-        problems.append(f"báo cáo Bé An: {report['progress']}")
-    if class_report["summary"]["quizSubmitted"] != 1 or len(class_report["rows"]) != 3:
-        problems.append(f"báo cáo lớp: {class_report['summary']}")
+    if report["state"] not in ("PREPARING", "READY") or not report["cards"]:
+        problems.append(f"báo cáo Bé An: {report['state']}")
+    if class_report["progress"]["notStarted"] != 3 or len(class_report["learners"]) != 3:
+        problems.append(f"báo cáo lớp: {class_report['progress']}")
+    if sum(r["attempted"] for r in results["rows"]) != 1:
+        problems.append("kết quả đề: phải đúng một em đã nộp")
     if problems:
         sys.exit("[HỎNG] kiểm lại sau khi seed: " + "; ".join(problems))
 
@@ -233,9 +215,8 @@ def main():
     print("Slot trẻ (mã / PIN):")
     for s, (_, p) in zip(family_slots + class_slots, kids + students):
         print(f"  {s['displayName']:<8} {s['code']}  {p}")
-    print(f"Bé An: xong chương {report['progress']['chaptersDone']}, chỉ số {report['indicators']}")
-    print(f"Lớp: {class_report['summary']['learners']} học sinh, {class_report['summary']['quizSubmitted']} bài nộp, "
-          f"điểm TB {class_report['summary']['averageScore']}")
+    print(f"Bé An: chơi hết ngày {played['day']}, còn {played['coins']} xu, {len(report['cards'])} lần chọn trong báo cáo")
+    print(f"Lớp: {len(class_report['learners'])} học sinh, chưa em nào chơi; Minh đã nộp đề")
 
 
 if __name__ == "__main__":

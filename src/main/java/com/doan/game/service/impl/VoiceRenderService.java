@@ -192,16 +192,13 @@ public class VoiceRenderService {
         Set<String> ready = keys.readyKeys(content);
         Map<String, VoiceClip> clips = clipRepo.findByClipKeyIn(lines.stream().map(VoiceKeys.Line::key).toList()).stream()
                 .collect(Collectors.toMap(VoiceClip::getClipKey, Function.identity()));
-        // Chữ đọc của cảnh gốc (chưa ghép cá nhân hoá) — so với chữ lưu lúc tải bản thu, cùng là bản gốc.
-        Map<String, String> rawText = new LinkedHashMap<>();
-        content.path("scenes").forEach(s -> rawText.putIfAbsent(s.path("id").asText(""), VoiceKeys.readTextOf(s)));
         List<LineStatus> items = new ArrayList<>();
         for (VoiceKeys.Line l : lines) {
             VoiceClip c = clips.get(l.key());
             boolean upload = VoiceKeys.FILE_PROFILE.equals(l.profile());
             String st = ready.contains(l.key()) ? "READY" : c == null || upload ? "MISSING" : c.getStatus().name();
             boolean textChanged = upload && c != null && code.equals(c.getChapterCode()) && l.sceneId().equals(c.getSceneId())
-                    && !java.util.Objects.equals(c.getReadText(), rawText.get(l.sceneId()));
+                    && !java.util.Objects.equals(c.getReadText(), l.readText());
             items.add(new LineStatus(l.sceneId(), l.speakerId(), l.profile(), l.readText(), l.key(), st,
                     "FAILED".equals(st) ? c.getError() : null, upload ? "UPLOAD" : "GENERATED", textChanged));
         }

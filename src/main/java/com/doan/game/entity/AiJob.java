@@ -8,9 +8,9 @@ import lombok.NoArgsConstructor;
 import lombok.Setter;
 
 /**
- * Một việc trong hàng chờ AI nhiều tầng (REPORT_SUMMARY nay, SPOKEN_TEXT sau). input = gói ẩn
- * danh, không có định danh của trẻ; inputHash = sha-256 của input, gói trùng thì dùng chung việc
- * và kết quả. status (chuỗi, Hưng 19/11): QUEUED → RUNNING → DONE | WAITING_RETRY (hẹn lại tới
+ * Một việc trong hàng chờ AI nhiều tầng (LEARNER_REPORT, CLASS_REPORT nay, SPOKEN_TEXT sau). input
+ * = gói ẩn danh, không có định danh của trẻ; inputHash để trống từ game 14 ngày (mỗi báo cáo một
+ * gói riêng). status (chuỗi, Hưng 19/11): QUEUED → RUNNING → DONE | WAITING_RETRY (hẹn lại tới
  * nextAttemptAt) | WAITING_AGENT (tầng 3–4, phiếu Discord) | FAILED. Job lấy việc QUEUED /
  * WAITING_RETRY đã tới hạn (FOR UPDATE SKIP LOCKED); lockedAt để trả việc kẹt về hàng chờ; hết
  * lượt (429) thì hẹn lại, không tính attempts. keyAlias = khoá đã viết ra kết quả, currentKeyAlias

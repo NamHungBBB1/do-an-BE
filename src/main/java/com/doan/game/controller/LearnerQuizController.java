@@ -26,10 +26,7 @@ public class LearnerQuizController {
 
     private final QuizService quizService;
 
-    /**
-     * Danh sách của em — CHỖ HẬU TRẮC "TỰ MỞ": với mỗi chương đã xong mà lớp chưa có đề hậu trắc
-     * thì đọc danh sách này cũng tạo bù (19/11 BR-53: PlayService tạo ngay khi xong chương, cùng hàm).
-     */
+    /** Danh sách của em: đề giáo viên giao chưa làm và bài đã nộp. */
     @GetMapping
     public ApiResponse<LearnerQuizListResponse> listForLearner(@AuthenticationPrincipal Jwt jwt) {
         return ApiResponse.ok(quizService.listForLearner(currentSlotId(jwt)));

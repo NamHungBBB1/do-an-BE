@@ -1,0 +1,37 @@
+{
+  "format": "days-1", "startCoins": 0, "goalCoins": 100,
+  "report": { "fastMs": 1000 },
+  "measures": [
+    { "key": "MONEY_LOVE", "label": "Mê tiền", "strong": "Không bị tiền dễ cuốn theo", "ask": "Lúc anh khách rủ góp, {you} nghĩ mình ăn hay thua?", "trait": true },
+    { "key": "STATUS", "label": "Sĩ diện", "strong": "Không chi vì sợ thua bạn", "ask": "Hôm bàn bên hỏi cái vòng, nếu không ai hỏi thì {you} có mua không?", "trait": true },
+    { "key": "OVER_SAVING", "label": "Chắt chiu", "strong": "Dám chi cho thứ mình cần", "ask": "Bữa dép đứt với bữa đói bụng, {you} thấy lúc nào nên xài tiền?", "trait": true },
+    { "key": "MONEY_SHY", "label": "Ngại nói chuyện tiền", "strong": "Nói rõ được chuyện tiền", "ask": "Chuyện tiền với bạn, {you} thấy khó nói nhất lúc nào?", "trait": true },
+    { "key": "PATIENCE", "label": "Biết chờ", "strong": "Biết chờ", "watch": "Khi phải chờ", "ask": "Lúc nào {you} thấy đáng chờ, lúc nào thì không?" },
+    { "key": "PEER_FIRM", "label": "Vững trước bạn bè", "strong": "Vững trước bạn bè", "watch": "Khi cả nhóm nài thêm", "ask": "Cả nhóm nài thêm tiền thì khó nói không ở chỗ nào?" },
+    { "key": "PLANNING", "label": "Tính rồi mới chọn", "strong": "Tính rồi mới chọn", "watch": "Khi phải chọn nhanh", "ask": "Hôm mua hộp, nếu Nam không giục thì {you} có đếm trước không?" },
+    { "key": "HONESTY", "label": "Trung thực", "strong": "Trung thực", "watch": "Kể chuyện tiền với mẹ", "ask": "Hôm về trễ, {you} sợ mẹ nói gì nhất?" },
+    { "key": "FAIRNESS", "label": "Sòng phẳng", "strong": "Sòng phẳng", "watch": "Chia phần với bạn", "ask": "Nếu {you} là Nam mà không được chia, {you} thấy sao?" },
+    { "key": "OTHERS_MONEY", "label": "Tôn trọng tiền người khác", "strong": "Tôn trọng tiền người khác", "watch": "Tiền không phải của mình", "ask": "Người làm mất cái túi 10 xu lúc đó đang nghĩ gì?" },
+    { "key": "NO_COMPLICITY", "label": "Không tiếp tay cái sai", "strong": "Không tiếp tay cái sai", "watch": "Khi bạn rủ làm sai", "ask": "Lúc Minh ra dấu đừng nói, {you} nghĩ gì?" },
+    { "key": "SHARING", "label": "Biết sẻ chia", "strong": "Biết sẻ chia", "watch": "Khi người khác cần tiền", "ask": "Lúc mẹ thiếu tiền thuê quầy, {you} tính sao?" },
+    { "key": "CRISIS", "style": true, "label": "Nhờ người hay tự lo", "strong": "Quen nhờ người khi gấp", "watch": "Quen tự lo khi gấp", "ask": "Lúc nào {you} thấy nên nhờ người lớn, lúc nào nên tự làm?" },
+    { "key": "SCAM", "label": "Nhận ra lừa đảo", "strong": "Nhận ra lừa đảo", "watch": "Khi có người hứa cho nhiều", "ask": "Tờ rao bán nửa giá đó có chỗ nào lạ?" }
+  ],
+  "promises": [
+    { "key": "wage-wait", "direction": "TO_CHILD", "label": "Tiền công gửi lại" },
+    { "key": "minh-loan", "direction": "TO_CHILD", "label": "Minh trả tiền mượn" },
+    { "key": "paper-advance", "direction": "TO_CHILD", "label": "Tiền giấy đưa trước" },
+    { "key": "booth-share", "direction": "TO_CHILD", "label": "Tiền hùn gian hàng" },
+    { "key": "booth-iou", "direction": "FROM_CHILD", "label": "Ghi thiếu tiền bảng" },
+    { "key": "confetti-iou", "direction": "FROM_CHILD", "label": "Ghi thiếu tiền pháo giấy" }
+  ],
+  "counters": [
+    { "key": "mom-mornings", "kind": "COUNT", "option": "MOM", "scenes": ["D01_WORK","D02_WORK","D03_WORK","D04_WORK","D05_WORK","D06_WORK","D07_WORK","D08_WORK","D09_WORK","D10_WORK"] },
+    { "key": "shop-mornings", "kind": "COUNT", "option": "SHOP", "scenes": ["D01_WORK","D02_WORK","D03_WORK","D04_WORK","D05_WORK","D06_WORK","D07_WORK","D08_WORK","D09_WORK","D10_WORK","D11_WORK"] },
+    { "key": "shop-replaced", "kind": "LATCH", "on": { "option": "MOM", "run": 2 }, "off": { "option": "SHOP", "run": 2 }, "scenes": ["D01_WORK","D02_WORK","D03_WORK","D04_WORK","D05_WORK","D06_WORK","D07_WORK","D08_WORK","D09_WORK","D10_WORK"] }
+  ],
+  "looks": [
+    { "key": "N", "if": { "var": "choice:D04_HAT", "op": "==", "value": "BUY" } },
+    { "key": "T", "if": { "var": "choice:D06_BAG", "op": "==", "value": "BUY" } }
+  ]
+}

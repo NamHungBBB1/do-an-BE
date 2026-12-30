@@ -1,5 +1,8 @@
 # New tests for Review 2 (branch `test/review2-gaps`, 28/10/2026)
 
+> Snapshot of the 8-chapter game (Review 2). The tests of that game were removed with it on 30/12/2026; see `GameRunFlowTest`,
+> `GameReportFlowTest` and the golden tests for the 14-day game.
+
 IDs refer to `docs/testing/test-matrix.md` (branch `docs/review2-diagrams`). Every test runs over HTTP (MockMvc + H2) and in CI
 (`mvn -B test`). No product code was changed.
 

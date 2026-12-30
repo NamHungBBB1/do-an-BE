@@ -32,7 +32,6 @@ public enum ErrorCode {
             HttpStatus.BAD_REQUEST),
     BUILD_VERSION_REQUIRED(2002, "Thiếu build_version — không biết dòng log này sinh ra từ bản nào",
             HttpStatus.BAD_REQUEST),
-    BATCH_TOO_LARGE(2003, "Gửi quá nhiều dòng trong một lần", HttpStatus.PAYLOAD_TOO_LARGE),
 
     EMAIL_TAKEN(3001, "Email này đã có tài khoản", HttpStatus.CONFLICT),
     /** Dùng CHUNG cho sai email, sai mật khẩu, sai mã QR và sai PIN — đừng tách. */
@@ -121,14 +120,16 @@ public enum ErrorCode {
     RELEASE_ARCHIVED(6012, "Bản này đã được cất đi. Hãy Lấy lại ở mục Đã cất đi rồi lùi về.", HttpStatus.CONFLICT),
     ARCHIVE_STATE_CONFLICT(6013, "Mục lưu trữ đang ở trạng thái không cho thao tác này", HttpStatus.CONFLICT),
     ARCHIVE_DISABLED(6014, "Chức năng lưu trữ đang tắt", HttpStatus.CONFLICT),
+    DRAFT_CHANGED(6015, "Có người vừa lưu bản mới hơn", HttpStatus.CONFLICT),
+    RELEASE_INCOMPLETE(6016, "Một bản phát hành phải đủ 4 chương đã duyệt", HttpStatus.CONFLICT),
 
     // 7xxx — chơi game, lưu tiến độ (Hưng chốt 12/10).
-    RELEASE_CHAPTER_NOT_FOUND(7001, "Bản phát hành không có chương này", HttpStatus.NOT_FOUND),
-    SCENE_ITEM_NOT_IN_CHAPTER(7002, "Lô trỏ vào cảnh / lựa chọn / mini-game không có trong chương của bản này",
-            HttpStatus.BAD_REQUEST),
-    CHAPTER_NOT_UNLOCKED(7003, "Chưa tới lượt chương này hoặc attemptIndex không khớp",
-            HttpStatus.CONFLICT),
-    POST_TEST_REQUIRED(7004, "Hãy làm bài hậu trắc chương trước để mở chương tiếp", HttpStatus.CONFLICT),   // BR-53, 19/11
+    // Game 14 ngày (hợp đồng chơi game 30/12, mục 4).
+    PLAY_OUT_OF_SYNC(7005, "Game đã đi tiếp ở nơi khác — tải lại chỗ đang chơi", HttpStatus.CONFLICT),
+    PLAY_OPTION_UNAVAILABLE(7006, "Lựa chọn này không có hoặc không đủ xu", HttpStatus.BAD_REQUEST),
+    PLAY_PAUSED(7007, "Game đang tạm dừng để kiểm tra", HttpStatus.CONFLICT),
+    PLAY_GOAL_REQUIRED(7008, "Nhờ ba mẹ hoặc thầy cô đặt món mục tiêu cho em trước nhé", HttpStatus.CONFLICT),
+    PLAY_GOAL_LOCKED(7009, "Bé đã bắt đầu chơi nên không đổi được món mục tiêu", HttpStatus.CONFLICT),
 
     // 8xxx — quiz hai kiểu (quiz.md v2, Hưng chốt 16/10).
     QUIZ_NOT_FOUND(8001, "Không có đề này, hoặc đề chưa phát hành / không thuộc lớp của bạn",

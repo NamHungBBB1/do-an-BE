@@ -3,7 +3,7 @@ package com.doan.game;
 import com.doan.game.entity.Account;
 import com.doan.game.entity.AccountRole;
 import com.doan.game.entity.ArchiveItem;
-import com.doan.game.entity.ChoiceEvent;
+import com.doan.game.entity.GameRun;
 import com.doan.game.entity.LearnerGroup;
 import com.doan.game.entity.LearnerSlot;
 import com.doan.game.enums.ArchiveAction;
@@ -21,11 +21,10 @@ import com.doan.game.repository.ArchiveSettingRepository;
 import com.doan.game.repository.AssetRepository;
 import com.doan.game.repository.ChapterDraftRepository;
 import com.doan.game.repository.ChapterRepository;
-import com.doan.game.repository.ChoiceEventRepository;
+import com.doan.game.repository.GameRunRepository;
 import com.doan.game.repository.GameReleaseRepository;
 import com.doan.game.repository.LearnerGroupRepository;
 import com.doan.game.repository.LearnerSlotRepository;
-import com.doan.game.repository.PickEventRepository;
 import com.doan.game.repository.ReleaseChapterRepository;
 import com.doan.game.service.impl.ArchivePolicy;
 import com.doan.game.service.impl.ArchiveServiceImpl;
@@ -98,8 +97,7 @@ class ArchiveFlowTest {
     @Autowired ArchiveItemRepository itemRepo;
     @Autowired ArchiveLogRepository logRepo;
     @Autowired ArchiveSettingRepository settingRepo;
-    @Autowired ChoiceEventRepository choiceRepo;
-    @Autowired PickEventRepository pickRepo;
+    @Autowired GameRunRepository runRepo;
     @Autowired LearnerGroupRepository groupRepo;
     @Autowired LearnerSlotRepository slotRepo;
     @Autowired ArchivePolicy policy;
@@ -125,9 +123,8 @@ class ArchiveFlowTest {
         settingRepo.deleteAll();
         logRepo.deleteAll();
         itemRepo.deleteAll();
-        // Lô chơi của lớp khác cùng số bản (1.0.0…) làm dời đồng hồ bản phát hành của lớp này.
-        choiceRepo.deleteAll();
-        pickRepo.deleteAll();
+        // Lượt chơi còn trỏ vào bản nào thì bản đó không xoá, không cất được.
+        runRepo.deleteAll();
         assetRepo.deleteAll();
         Files.deleteIfExists(STATUS);
         if (Files.exists(DIR)) {
@@ -434,16 +431,14 @@ class ArchiveFlowTest {
         assertThat(counting).containsExactly("1.0.0", "1.0.1");
         assertThat(itemRepo.findAll().stream().filter(r -> r.getKind() == ArchiveKind.IMAGE)).as("bản chưa lưu trữ vẫn giữ tệp").isEmpty();
 
-        // Có lô chơi mới của 1.0.0 → đồng hồ dời theo lô.
-        Instant played = Instant.now().plus(Duration.ofMinutes(5)).truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
-        playBatch("1.0.0", played);
+        // Có bé đang chơi 1.0.0 → bản đó không bao giờ đếm; hết người chơi thì đếm lại.
+        startRun("1.0.0");
         runJob();
-        ArchiveItem r0 = itemRepo.findByKindAndItemRef(ArchiveKind.RELEASE, "1.0.0").orElseThrow();
-        assertThat(r0.getCountdownFrom()).isEqualTo(played);
-        assertThat(r0.getDueAt()).isEqualTo(played.plus(Duration.ofDays(14)));
+        assertThat(itemRepo.findByKindAndItemRef(ArchiveKind.RELEASE, "1.0.0")).isEmpty();
+        runRepo.deleteAll();
+        runJob();
 
         // Tới hạn (ON) → ARCHIVED; cùng lượt tệp của bản đó CHƯA thành mồ côi.
-        choiceRepo.deleteAll();
         due(ArchiveKind.RELEASE, "1.0.0");
         due(ArchiveKind.RELEASE, "1.0.1");
         assertThat(runJob().path("releasesArchived").asInt()).isEqualTo(2);
@@ -609,18 +604,18 @@ class ArchiveFlowTest {
 
     // ------------------------------------------------------------------ giọng của nháp (rà độc lập C1)
     @Test
-    void draftVoicesNeededAfterComposeCountAsInUse() throws Exception {
+    void draftVoicesRenderedAfterSavingCountAsInUse() throws Exception {
         file("a", 0);
         publishFresh(SHARED);
         String content = """
                 {"id":"chapter","title":"Chương 2",
-                 "personalization":{"tokens":{"item":{"default":"chiếc tai nghe","interest:SPORT":"đôi giày"}}},
                  "scenes":[
-                   {"id":"intro","type":"dialogue","background":"{{ASSET_BASE}}/%s","speakerId":"AN","text":"Mua {{item}} nhé","nextSceneId":"end"},
+                   {"id":"intro","type":"dialogue","background":"{{ASSET_BASE}}/%s","speakerId":"AN","text":"Mua nhé","nextSceneId":"two"},
+                   {"id":"two","type":"dialogue","speakerId":"AN","text":"Thôi vậy","nextSceneId":"end"},
                    {"id":"end","type":"ending"}]}
                 """.formatted(SHARED);
         List<String> keys = voiceKeys.lines(json.readTree(content)).stream().map(l -> l.key()).distinct().toList();
-        assertThat(keys).as("câu có token: một khoá mỗi tổ hợp").hasSizeGreaterThanOrEqualTo(2);
+        assertThat(keys).hasSize(2);
         List<com.doan.game.entity.VoiceClip> clips = keys.stream().map(this::doneClip).toList();
         try {
             for (String k : keys) {
@@ -630,7 +625,7 @@ class ArchiveFlowTest {
             mvc.perform(put("/api/studio/chapters/CH02/draft").with(admin).contentType(MediaType.APPLICATION_JSON)
                     .content(content)).andExpect(status().isOk());
             for (String k : keys) {
-                assertThat(item("v/" + k + ".mp3")).as("lưu nháp gỡ đồng hồ giọng mọi tổ hợp (03/12)").isNull();
+                assertThat(item("v/" + k + ".mp3")).as("lưu nháp gỡ đồng hồ mọi giọng nháp cần (03/12)").isNull();
             }
             setMode(ArchivePolicy.Mode.ON);
             assertThat(runJob().path("aborted").asBoolean()).isFalse();
@@ -1059,9 +1054,13 @@ class ArchiveFlowTest {
 
         // Phát hành: nháp đã duyệt, tệp bị cất trước lúc bấm phát hành.
         String last = file("a", 63);
-        mvc.perform(put("/api/studio/chapters/CH04/draft").with(admin).contentType(MediaType.APPLICATION_JSON)
-                .content(chapter("Chương 4", last))).andExpect(status().isOk());
-        ContentTestSupport.approve(repos, "CH04", ChangeClass.MAJOR, true);
+        for (String code : List.of("CH01", "CH02", "CH03", "CH04")) {
+            var content = ContentTestSupport.seedChapter(code);
+            if (code.equals("CH04")) content.withObject("/assets").put("BG_THU", "{{ASSET_BASE}}/" + last);
+            mvc.perform(put("/api/studio/chapters/" + code + "/draft").with(admin).contentType(MediaType.APPLICATION_JSON)
+                    .content(content.toString())).andExpect(status().isOk());
+            ContentTestSupport.approve(repos, code, ChangeClass.MAJOR, true);
+        }
         seed(ArchiveKind.IMAGE, last, ArchiveState.ARCHIVED, null);
         long releases = releaseRepo.count();
         conflict6011(post("/api/studio/releases").contentType(MediaType.APPLICATION_JSON).content("{}"), last, text);
@@ -1230,7 +1229,7 @@ class ArchiveFlowTest {
         throw new AssertionError("không thấy " + path);
     }
 
-    private void playBatch(String version, Instant receivedAt) {
+    private void startRun(String version) {
         Account owner = new Account();
         owner.setEmail("owner-" + System.nanoTime() + "@test.local");
         owner.setDisplayName("Owner");
@@ -1251,16 +1250,13 @@ class ArchiveFlowTest {
         s.setStatus(SlotStatus.ACTIVE);
         s.setCreatedAt(Instant.now());
         s = slotRepo.save(s);
-        ChoiceEvent e = new ChoiceEvent();
-        e.setSlot(s);
-        e.setChapter(1);
-        e.setAttemptIndex(1);
-        e.setSceneId("intro");
-        e.setChoiceId("a");
-        e.setBuildVersion(version);
-        e.setChosenAt(receivedAt);
-        e.setReceivedAt(receivedAt);
-        choiceRepo.save(e);
+        GameRun run = new GameRun();
+        run.setSlot(s);
+        run.setRelease(releaseRepo.findByVersion(version).orElseThrow());
+        run.setCurrentDay(1);
+        run.setStartedAt(Instant.now());
+        run.setLastPlayedAt(Instant.now());
+        runRepo.save(run);
     }
 
     private void publishFresh(String... paths) throws Exception {
@@ -1274,8 +1270,7 @@ class ArchiveFlowTest {
                 .contentType(MediaType.APPLICATION_JSON).content(content)).andReturn().getResponse();
         assertThat(res.getStatus()).as(res.getContentAsString(StandardCharsets.UTF_8)).isEqualTo(200);
         ContentTestSupport.approve(repos, code, ChangeClass.PATCH, true);
-        return result(mvc.perform(post("/api/studio/releases").with(admin).contentType(MediaType.APPLICATION_JSON)
-                .content("{}")).andExpect(status().isOk())).path("version").asText();
+        return ContentTestSupport.releaseDirect(mvc, repos, null);
     }
 
     private static String chapter(String title, String path) {

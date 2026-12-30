@@ -1,5 +1,8 @@
 # Test traceability matrix (Review 2)
 
+> Snapshot of the 8-chapter game (Review 2). The tests of that game were removed with it on 30/12/2026; see `GameRunFlowTest`,
+> `GameReportFlowTest` and the golden tests for the 14-day game.
+
 Status of 28/10/2026, BE `origin/main` (branch `docs/review2-diagrams`). Mapping only: no test or product code was changed.
 A test is mapped only where its body exercises the behaviour (assertions read, not names). "Partial" always says what is missing.
 

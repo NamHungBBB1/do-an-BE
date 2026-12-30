@@ -4,6 +4,7 @@ import com.doan.game.DTO.response.NotificationListResponse;
 import com.doan.game.DTO.response.NotificationReadAllResponse;
 import com.doan.game.DTO.response.NotificationReadResponse;
 import com.doan.game.DTO.response.UnreadCountResponse;
+import com.doan.game.entity.LearnerGroup;
 import com.doan.game.entity.LearnerSlot;
 import com.doan.game.entity.Quiz;
 
@@ -11,9 +12,9 @@ import java.util.UUID;
 
 /**
  * Chuông thông báo học tập cho người lớn (24/11/2026): phụ huynh nhận tin theo từng trẻ, giáo viên
- * nhận MỘT dòng gộp cho mỗi lớp + chương/đề (có em nộp thêm thì cập nhật dòng đó, không đẻ thêm).
+ * nhận MỘT dòng gộp cho mỗi lớp + báo cáo/đề (có em nộp thêm thì cập nhật dòng đó, không đẻ thêm).
  *
- * Ba chỗ móc sự kiện, đều gọi TRONG transaction nghiệp vụ: hoàn thành chương, nộp đề, nộp hậu trắc.
+ * Ba chỗ móc sự kiện, đều gọi TRONG transaction nghiệp vụ: nộp đề, báo cáo một bé xong, nhận xét lớp xong.
  * Không lưu tên trẻ trong DB — câu chữ ghép lúc đọc.
  */
 public interface NotificationService {
@@ -27,15 +28,12 @@ public interface NotificationService {
 
     NotificationReadAllResponse markAllRead(UUID accountId);
 
-    /** Trẻ vừa xong một chương truyện (attemptIndex để lần chơi mới lại báo được lần nữa). */
-    void notifyChapterCompleted(LearnerSlot slot, int chapter, int attemptIndex);
-
     /** Trẻ vừa nộp đề giáo viên giao (không phải hậu trắc). */
     void notifyQuizSubmitted(LearnerSlot slot, Quiz quiz);
 
-    /** Trẻ vừa nộp hậu trắc → báo cáo chương của trẻ đã sẵn sàng. */
-    void notifyReportReady(LearnerSlot slot, Quiz postTest);
+    /** Báo cáo của một bé vừa có bản cuối: phụ huynh nhận đúng một tin; bé trong lớp thì không báo từng em. */
+    void notifyLearnerReportReady(LearnerSlot slot);
 
-    /** Nhận xét cả lớp của một chương vừa có (bài mới hoặc bản tóm tắt nhanh) → dòng gộp REPORT_READY của giáo viên (D2, 25/11). */
-    void notifyClassCommentReady(com.doan.game.entity.LearnerGroup group, Integer chapter);
+    /** Lớp vừa có nhận xét chung mới → dòng gộp của giáo viên. */
+    void notifyClassReportReady(LearnerGroup group);
 }

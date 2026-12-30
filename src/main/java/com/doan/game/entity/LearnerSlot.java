@@ -11,8 +11,8 @@ import lombok.Setter;
 /**
  * Danh tính của một trẻ. Mở slot (tên + PIN) mới tạo dòng và sinh mã chữ; slot đã tạo tính vào ví
  * mãi mãi (18/11, slot vĩnh viễn). Sai PIN 5 lần khoá 15 phút (tính từ lockedUntil). Xoá = WIPED:
- * xoá tên, PIN, cá nhân hoá, badge (Luật BVDLCN 2025), GIỮ mã để không cấp lại, giữ kết quả học ẩn
- * danh. tokenVersion: một phiên mỗi slot.
+ * xoá tên, PIN, món mục tiêu, badge (Luật BVDLCN 2025), GIỮ mã để không cấp lại, giữ kết quả học
+ * ẩn danh. tokenVersion: một phiên mỗi slot.
  */
 @Entity
 @Table(name = "learner_slot")
@@ -61,9 +61,9 @@ public class LearnerSlot {
     @Column(name = "created_at")
     private Instant createdAt;
 
-    @Column(name = "personalization", columnDefinition = "text")
-    private String personalization;
-
     @Column(name = "token_version")
     private Integer tokenVersion;
+
+    @Column(name = "goal_name", length = 40)
+    private String goalName;
 }

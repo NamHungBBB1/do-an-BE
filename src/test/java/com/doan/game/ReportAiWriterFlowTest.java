@@ -5,16 +5,13 @@ import com.doan.game.entity.AccountRole;
 import com.doan.game.entity.AiCallLog;
 import com.doan.game.entity.AiJob;
 import com.doan.game.entity.AiKey;
-import com.doan.game.entity.DailySummary;
 import com.doan.game.enums.AiProviderKind;
 import com.doan.game.enums.Role;
-import com.doan.game.enums.SummarySource;
 import com.doan.game.repository.AccountRepository;
 import com.doan.game.repository.AccountRoleRepository;
 import com.doan.game.repository.AiCallLogRepository;
 import com.doan.game.repository.AiJobRepository;
 import com.doan.game.repository.AiKeyRepository;
-import com.doan.game.repository.DailySummaryRepository;
 import com.doan.game.service.AiJobWriter;
 import com.doan.game.service.AiKeyProbe;
 import com.doan.game.service.AiTextClient;
@@ -55,7 +52,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * Đợt D — gọi AI cho bài viết người lớn (khung báo cáo AI 13.3, 13.4). Lớp HTTP tới nhà cung cấp là giả (AiTextClient.send
+ * Đợt D — gọi AI cho lời báo cáo (khung báo cáo AI 13.3, 13.4; gói và luật kiểm của game 14 ngày). Lớp HTTP tới nhà cung cấp là giả (AiTextClient.send
  * trả thân phản hồi Gemini / OpenRouter dựng sẵn) — không bao giờ gọi mạng thật. Khoá nhập qua API admin (probe giả).
  *
  * H2 dùng chung với lớp khác: mỗi ca xoá sạch khoá (như AiKeyFlowTest), alias có hậu tố riêng; nhật ký tra theo id việc /
@@ -75,7 +72,6 @@ class ReportAiWriterFlowTest {
     @Autowired AiKeyRepository keyRepo;
     @Autowired AiJobRepository jobRepo;
     @Autowired AiCallLogRepository logRepo;
-    @Autowired DailySummaryRepository summaryRepo;
     @Autowired AiJobQueue queue;
     @Autowired ReportAiWriter writer;
     @MockitoBean AiKeyProbe probe;
@@ -115,7 +111,6 @@ class ReportAiWriterFlowTest {
         String k = addKey("GEMINI", "aiw-ok", 1, null, null);
         respond(c -> ok(goodOutput(), 1200, 150));
         AiJob job = job("QUEUED", Instant.now().minusSeconds(3600));
-        DailySummary row = summary(job);
 
         drain(job.getId());
 
@@ -124,16 +119,9 @@ class ReportAiWriterFlowTest {
         assertThat(done.getKeyAlias()).isEqualTo(k);
         assertThat(done.getCurrentKeyAlias()).isEqualTo(k);
         assertThat(done.getProvider()).isEqualTo("GEMINI");
-        assertThat(JSON.readTree(done.getOutput()).path("overview").asText()).startsWith("Bé đã hoàn thành");
-        DailySummary after = summaryRepo.findById(row.getId()).orElseThrow();
-        assertThat(after.getSource()).isEqualTo(SummarySource.LLM);
-        assertThat(after.getTier()).isEqualTo(1);
-        assertThat(after.getProvider()).isEqualTo("GEMINI");
-        assertThat(after.getModel()).isEqualTo("gemini-test");
-        assertThat(after.getPromptVersion()).isEqualTo("report-v3");
-        // D.1: mã chưa đủ dữ liệu không nằm trong mục nào của AI — BE nối dòng bằng tên khái niệm.
-        assertThat(after.getSummary()).startsWith("Bé đã hoàn thành").contains("Bé làm tốt\n- ")
-                .endsWith("Chưa đủ bài để nhận xét: Chi phí cơ hội.").doesNotContain("D01.");
+        JsonNode words = JSON.readTree(done.getOutput());
+        assertThat(words.path("overall").path("text").asText()).startsWith("Có bạn nhìn");
+        assertThat(words.path("items").findValuesAsText("measure")).containsExactly("STATUS");
         assertThat(calls).singleElement().satisfies(c -> {
             assertThat(c.model()).isEqualTo("gemini-test");
             assertThat(c.secret()).isEqualTo(secret(k));
@@ -147,7 +135,7 @@ class ReportAiWriterFlowTest {
             assertThat(l.getHttpStatus()).isEqualTo(200);
             assertThat(l.getKeyAlias()).isEqualTo(k);
             assertThat(l.getModel()).isEqualTo("gemini-test");
-            assertThat(l.getKind()).isEqualTo("REPORT_SUMMARY");
+            assertThat(l.getKind()).isEqualTo("LEARNER_REPORT");
             assertThat(l.getAttempt()).isEqualTo(1);
             assertThat(l.getHumanText()).contains("thành công");
         });
@@ -263,15 +251,15 @@ class ReportAiWriterFlowTest {
     void rejectedOutputIsRetriedOnceThenFails() {
         String k1 = addKey("GEMINI", "aiw-rej1", 1, null, null);
         String k2 = addKey("GEMINI", "aiw-rej2", 2, null, null);
-        String badNumber = goodOutput().replace("5/6 câu", "83% câu");
+        String badNumber = goodOutput().replace("dễ chi thêm", "chi 83 xu");
         respond(c -> ok(c.secret().equals(secret(k1)) ? badNumber : goodOutput(), 10, 5));
         AiJob job = job("FAILED", Instant.now());
 
         assertThat(writer.write(job, alias -> { }).keyAlias()).isEqualTo(k2);
         AiCallLog rejected = logRepo.findByAiJobIdOrderByCreatedAtAsc(job.getId()).get(0);
         assertThat(rejected.getOutcome()).isEqualTo("REJECTED_OUTPUT");
-        assertThat(rejected.getRejectedRule()).isEqualTo("NUMBER_NOT_IN_PACKAGE: 83");
-        assertThat(rejected.getHumanText()).contains("NUMBER_NOT_IN_PACKAGE");
+        assertThat(rejected.getRejectedRule()).isEqualTo("overall: NUMBER: 83");
+        assertThat(rejected.getHumanText()).contains("NUMBER: 83");
 
         // Bị loại hai lần (chỉ một khoá → thử lại trên chính nó) → FAILED ngay, không chờ hàng chờ thử lại.
         keyRepo.deleteAll();
@@ -285,6 +273,33 @@ class ReportAiWriterFlowTest {
                 });
         assertThat(logRepo.findByAiJobIdOrderByCreatedAtAsc(second.getId())).extracting(AiCallLog::getOutcome)
                 .containsExactly("REJECTED_OUTPUT", "REJECTED_OUTPUT");
+
+        // Đã bị loại trong lô: lần gửi lẻ là lần viết lại duy nhất, hỏng nữa thì thôi.
+        AiJob third = job("FAILED", Instant.now());
+        third.setAttempts(1);
+        third.setLastErrorCode("REJECTED_OUTPUT");
+        assertThatThrownBy(() -> writer.write(third, alias -> { }))
+                .isInstanceOfSatisfying(AiTextClient.AiCallException.class, e -> assertThat(e.fatal()).isTrue());
+        assertThat(logRepo.findByAiJobIdOrderByCreatedAtAsc(third.getId())).hasSize(1);
+    }
+
+    // ------------------------------------------------------------------ 6b. một lô: lời của bé nào kiểm bằng chuyện của bé đó
+    @Test
+    void batchChecksEachReportAgainstItsOwnPackage() {
+        addKey("GEMINI", "aiw-batch", 1, null, null);
+        String good = goodOutput().substring(1);
+        respond(c -> ok("{\"reports\":[{\"id\":\"1\"," + good + ",{\"id\":2," + good.replace("dễ chi thêm", "chi 83 xu") + "]}", 10, 5));
+        AiJob a = job("FAILED", Instant.now());
+        AiJob b = job("FAILED", Instant.now());
+        AiJob c = job("FAILED", Instant.now());
+
+        AiJobWriter.BatchResult r = writer.writeBatch(List.of(a, b, c), alias -> { });
+
+        assertThat(calls).hasSize(1);
+        assertThat(r.ok()).containsOnlyKeys(a.getId());
+        assertThat(r.errors()).containsOnlyKeys(b.getId(), c.getId());
+        assertThat(r.errors().get(b.getId()).getMessage()).isEqualTo("overall: NUMBER: 83");
+        assertThat(r.errors().get(c.getId()).getMessage()).startsWith("MISSING_ITEM");
     }
 
     // ------------------------------------------------------------------ 7. bộ lọc an toàn
@@ -293,7 +308,6 @@ class ReportAiWriterFlowTest {
         addKey("GEMINI", "aiw-safe", 1, null, null);
         respond(c -> new AiTextClient.RawReply(200, "{\"candidates\":[{\"finishReason\":\"SAFETY\"}]}", 4));
         AiJob job = job("QUEUED", Instant.now().minusSeconds(3600));
-        DailySummary row = summary(job);
 
         drain(job.getId());
 
@@ -301,9 +315,6 @@ class ReportAiWriterFlowTest {
         assertThat(failed.getStatus()).isEqualTo("FAILED");
         assertThat(failed.getLastErrorCode()).isEqualTo("SAFETY");
         assertThat(failed.getAttempts()).isZero();
-        DailySummary after = summaryRepo.findById(row.getId()).orElseThrow();
-        assertThat(after.getSource()).isEqualTo(SummarySource.RULE);
-        assertThat(after.getSummary()).isEqualTo("Bản theo luật " + marker);
         assertThat(logRepo.findByAiJobIdOrderByCreatedAtAsc(job.getId())).singleElement()
                 .satisfies(l -> assertThat(l.getOutcome()).isEqualTo("SAFETY"));
     }
@@ -436,7 +447,7 @@ class ReportAiWriterFlowTest {
 
     private AiJob job(String status, Instant createdAt) {
         AiJob job = new AiJob();
-        job.setKind("REPORT_SUMMARY");
+        job.setKind("LEARNER_REPORT");
         job.setInput(pkg());
         job.setInputHash("aiw-" + UUID.randomUUID());
         job.setStatus(status);
@@ -446,40 +457,23 @@ class ReportAiWriterFlowTest {
         return jobRepo.save(job);
     }
 
-    private DailySummary summary(AiJob job) {
-        DailySummary s = new DailySummary();
-        s.setKind("CHAPTER");
-        s.setChapter(1);
-        s.setAttemptIndex(1);
-        s.setSummary("Bản theo luật " + marker);
-        s.setSource(SummarySource.RULE);
-        s.setTier(0);
-        s.setPackageHash(job.getInputHash());
-        s.setCreatedAt(Instant.now());
-        s.setAiJob(job);
-        return summaryRepo.save(s);
-    }
-
-    /** Gói giống ReportPackage.canonicalJson (CHAPTER), dấu của ca nằm ở tên chương (chỉ chữ cái). */
+    /** Gói đúng hình {@code ReportAiOutput.learnerPackage}; dấu của ca nằm trong lời kể (chỉ chữ cái). */
     private String pkg() {
-        return "{\"frame\":{\"bands\":{\"FAMILIAR\":\"50–69%\",\"GOOD\":\"≥ 70%\",\"NO_DATA\":\"dưới 3 câu\","
-                + "\"PRACTICE\":\"< 50%\"},\"chapters\":[{\"code\":\"CH01\",\"goal\":\"Giữ tối thiểu 300.000đ để đóng phí "
-                + "lớp vẽ vào ngày 28\",\"number\":1,\"title\":\"Tiền đầu tiên " + marker + "\"}],\"concepts\":[{\"id\":"
-                + "\"D01.02\"},{\"id\":\"D01.03\"}],\"decisions\":[{\"options\":[{\"deliberate\":false,\"id\":\"A\","
-                + "\"label\":\"Mua ngay\"},{\"deliberate\":true,\"id\":\"B\",\"label\":\"Chờ một tuần\"}],\"scene\":"
-                + "\"CH01_SC02_CHOICE\"}],\"statsNote\":\"chỉ số gameplay\"},\"kind\":\"CHAPTER\",\"result\":{\"concepts\":"
-                + "[{\"band\":\"GOOD\",\"correct\":5,\"game\":{\"correct\":5,\"total\":6},\"id\":\"D01.02\",\"postTest\":"
-                + "{\"correct\":0,\"total\":0},\"total\":6}],\"decisionSummary\":{\"decisions\":1,\"deliberate\":1,"
-                + "\"labelled\":1},\"decisions\":[{\"chosen\":\"B\",\"deliberate\":true,\"label\":\"Chờ một tuần\","
-                + "\"scene\":\"CH01_SC02_CHOICE\"}],\"miniGames\":{\"correct\":5,\"total\":6},\"noData\":[\"D01.03\"],"
-                + "\"wrongItems\":[]}}";
+        return "{\"kind\":\"LEARNER_REPORT\",\"you\":\"con\",\"items\":["
+                + "{\"measure\":\"STATUS\",\"section\":\"TRAITS\",\"label\":\"Sĩ diện\",\"cards\":[7,16]},"
+                + "{\"measure\":\"HONESTY\",\"section\":\"STRENGTHS\",\"label\":\"Trung thực\",\"cards\":[9]}],\"cards\":["
+                + "{\"id\":7,\"measure\":\"STATUS\",\"day\":4,\"when\":\"Nam chê nón cũ\",\"did\":\"mua nón\",\"extent\":null,"
+                + "\"coinsBefore\":18,\"coinsAfter\":14,\"story\":[\"Chuyện " + marker + "\"],\"after\":[]},"
+                + "{\"id\":9,\"measure\":\"HONESTY\",\"day\":5,\"when\":\"cô hỏi tiền thừa\",\"did\":\"trả lại\",\"extent\":null,"
+                + "\"coinsBefore\":14,\"coinsAfter\":14,\"story\":[],\"after\":[]},"
+                + "{\"id\":16,\"measure\":\"STATUS\",\"day\":8,\"when\":\"cả lớp mua áo\",\"did\":\"mua áo\",\"extent\":null,"
+                + "\"coinsBefore\":20,\"coinsAfter\":10,\"story\":[],\"after\":[]}]}";
     }
 
     private static String goodOutput() {
-        return "{\"overview\":\"Bé đã hoàn thành chương đầu và làm đúng 5/6 câu về nhu cầu và mong muốn.\","
-                + "\"decisions\":[{\"scene\":\"CH01_SC02_CHOICE\",\"text\":\"Bé chọn chờ một tuần, có bước cân nhắc "
-                + "trước khi mua.\"}],\"doingWell\":[{\"concept\":\"D01.02\",\"text\":\"Bé phân biệt tốt cần và muốn.\"}],"
-                + "\"needsPractice\":[],\"tips\":[]}";
+        return "{\"overall\":{\"text\":\"Có bạn nhìn, con dễ chi thêm.\",\"cards\":[7,9]},\"items\":[{\"measure\":\"STATUS\","
+                + "\"title\":\"Con ngại khi bị chê\",\"text\":\"Nam chê nón cũ, con mua nón 4 xu.\",\"cards\":[7]},"
+                + "{\"measure\":\"HONESTY\",\"title\":\"Con trả 99 xu\",\"text\":\"Con trả lại.\",\"cards\":[9]}]}";
     }
 
     private static AiTextClient.RawReply ok(String text, int in, int out) {
@@ -530,7 +524,7 @@ class ReportAiWriterFlowTest {
                     String.valueOf(l.getQuotaMetric()), String.valueOf(l.getRejectedRule()),
                     String.valueOf(l.getProviderStatus()));
             assertThat(all).doesNotContain(secret(alias)).doesNotContain("AIzaSy").doesNotContain(marker)
-                    .doesNotContain("D01.02").doesNotContain("Chờ một tuần");
+                    .doesNotContain("Nam chê").doesNotContain("cô hỏi");
         }
     }
 

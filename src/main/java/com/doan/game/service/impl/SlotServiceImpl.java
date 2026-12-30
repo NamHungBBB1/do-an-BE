@@ -17,6 +17,7 @@ import com.doan.game.exception.AppException;
 import com.doan.game.exception.ErrorCode;
 import com.doan.game.mapper.SlotMapper;
 import com.doan.game.repository.AccountRepository;
+import com.doan.game.repository.GameRunRepository;
 import com.doan.game.repository.LearnerGroupRepository;
 import com.doan.game.repository.LearnerSlotRepository;
 import com.doan.game.service.EntitlementService;
@@ -63,6 +64,7 @@ public class SlotServiceImpl implements SlotService {
     private static final SecureRandom CODE_RANDOM = new SecureRandom();
 
     private final LearnerSlotRepository slotRepo;
+    private final GameRunRepository gameRunRepo;
     private final LearnerGroupRepository groupRepo;
     private final AccountRepository accountRepo;
     private final TokenService tokenService;
@@ -104,6 +106,7 @@ public class SlotServiceImpl implements SlotService {
             throw new AppException(ErrorCode.GROUP_CONSENT_REQUIRED);
         }
         validateSlotInput(req.displayName(), req.pin(), req.badge());
+        String goalName = cleanGoal(req.goalName());
         requireNameFree(group.getId(), req.displayName().trim(), null);
 
         // 17/11/2026: hạn mức nằm trên TÀI KHOẢN. Khoá dòng tài khoản trước khi đếm để hai request mở
@@ -118,12 +121,13 @@ public class SlotServiceImpl implements SlotService {
         slot.setPinHash(passwordEncoder.encode(req.pin()));
         slot.setDisplayName(req.displayName().trim());
         slot.setBadge(req.badge() == null ? null : req.badge().trim());
+        slot.setGoalName(goalName);
         slot.setStatus(SlotStatus.ACTIVE);
         slot.setFailedAttempts(0);
         slot.setCreatedAt(Instant.now(clock));
         slot.setCode(nextFreeCode());
         slotRepo.saveAndFlush(slot);
-        return SlotMapper.toResponse(slot, false);
+        return SlotMapper.toResponse(slot, false, false);
     }
 
     /**
@@ -165,6 +169,7 @@ public class SlotServiceImpl implements SlotService {
         java.util.Set<String> names = new java.util.HashSet<>();
         for (CreateSlotRequest item : items) {
             validateSlotInput(item.displayName(), item.pin(), item.badge());
+            cleanGoal(item.goalName());
             String name = item.displayName().trim();
             if (!names.add(name)) {
                 throw new AppException(ErrorCode.VALIDATION_FAILED,
@@ -184,12 +189,13 @@ public class SlotServiceImpl implements SlotService {
             slot.setPinHash(passwordEncoder.encode(item.pin()));
             slot.setDisplayName(item.displayName().trim());
             slot.setBadge(item.badge() == null ? null : item.badge().trim());
+            slot.setGoalName(cleanGoal(item.goalName()));
             slot.setStatus(SlotStatus.ACTIVE);
             slot.setFailedAttempts(0);
             slot.setCreatedAt(now);
             slot.setCode(nextFreeCode());
             slotRepo.saveAndFlush(slot);
-            result.add(SlotMapper.toResponse(slot, false));
+            result.add(SlotMapper.toResponse(slot, false, false));
         }
         return result;
     }
@@ -248,6 +254,17 @@ public class SlotServiceImpl implements SlotService {
         }
     }
 
+    /** Tên món bé để dành: bỏ khoảng trắng thừa, trống thành null, tối đa 40 ký tự. */
+    private static String cleanGoal(String goalName) {
+        if (goalName == null || goalName.isBlank()) {
+            return null;
+        }
+        if (goalName.trim().length() > 40) {
+            throw new AppException(ErrorCode.VALIDATION_FAILED, "goalName: tối đa 40 ký tự");
+        }
+        return goalName.trim();
+    }
+
     /**
      * Sinh mã chưa có ai dùng — kiểm existsByCode TRƯỚC, chèn MỘT lần sau đó.
      *
@@ -285,7 +302,7 @@ public class SlotServiceImpl implements SlotService {
     }
 
     /**
-     * Xoá slot = ẨN DANH HOÁ THẬT (Q14, 18/11/2026): bỏ tên, PIN, cá nhân hoá, badge — dữ liệu trẻ em
+     * Xoá slot = ẨN DANH HOÁ THẬT (Q14, 18/11/2026): bỏ tên, PIN, món mục tiêu, badge — dữ liệu trẻ em
      * phải xoá được theo luật. GIỮ {@code code} trong DB để mã cũ không cấp lại cho bé khác (login tra
      * ra WIPED → 3007). Giữ dòng + 8 bảng kết quả học, nên báo cáo cũ vẫn đủ số, chỉ mất danh tính.
      *
@@ -304,7 +321,7 @@ public class SlotServiceImpl implements SlotService {
         slot.setWipedAt(Instant.now(clock));
         slot.setDisplayName(null);
         slot.setPinHash(null);
-        slot.setPersonalization(null);   // khảo sát cá nhân hoá là dữ liệu của trẻ (spec 11/11)
+        slot.setGoalName(null);          // tên món người lớn gõ, có thể chứa tên bé
         slot.setBadge(null);             // badge là nhãn của trẻ, không phải số liệu báo cáo
         slot.setTokenVersion(version + 1);
         // code KHÔNG xoá — giữ chỗ để không cấp lại cho bé khác; API không trả (SlotMapper).
@@ -318,6 +335,7 @@ public class SlotServiceImpl implements SlotService {
     @Override
     @Transactional
     public SlotResponse renameSlot(UUID callerId, UUID slotId, UpdateSlotRequest req) {
+        slotRepo.lockById(slotId); // bé bấm "Bắt đầu" cùng lúc thì chờ nhau, không lọt món mới vào lượt đã ghim
         LearnerSlot slot = requireOwned(callerId, slotId);
         requireStatus(slot, SlotStatus.ACTIVE);
         String displayName = req == null ? null : req.displayName();
@@ -339,9 +357,17 @@ public class SlotServiceImpl implements SlotService {
             slot.setFailedAttempts(0);
             slot.setLockedUntil(null);
         }
+        String goalName = cleanGoal(req.goalName());
+        boolean started = gameRunRepo.existsBySlot_Id(slotId);
+        if (goalName != null && !goalName.equals(slot.getGoalName())) {
+            if (started) {
+                throw new AppException(ErrorCode.PLAY_GOAL_LOCKED);
+            }
+            slot.setGoalName(goalName);
+        }
         slot.setDisplayName(displayName);
         slotRepo.save(slot);
-        return SlotMapper.toResponse(slot, false);
+        return SlotMapper.toResponse(slot, false, started);
     }
 
     /**

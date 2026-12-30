@@ -1,16 +1,10 @@
 package com.doan.game;
 
-import java.util.Map;
-import com.doan.game.repository.ChapterRepository;
-import com.doan.game.repository.ChapterDraftRepository;
-import com.doan.game.repository.GameReleaseRepository;
-import com.doan.game.repository.ReleaseChapterRepository;
 import com.doan.game.configuration.ClockConfig;
 import com.doan.game.entity.Account;
 import com.doan.game.entity.AccountRole;
 import com.doan.game.entity.Entitlement;
 import com.doan.game.entity.LearnerGroup;
-import com.doan.game.entity.Question;
 import com.doan.game.entity.Quiz;
 import com.doan.game.enums.EntitlementSource;
 import com.doan.game.enums.PlanKind;
@@ -51,7 +45,6 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
@@ -69,10 +62,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * trong contract quiz.md v2 (Hưng chốt 16/10), gộp thành 7 ca (nhóm 8 gộp vào nhóm 6 vì cùng dữ
  * liệu A vừa nộp).
  *
- * Bản "1.0.4" riêng (idempotent như PlayFlowTest / ReportFlowTest): 2 chương tối giản — chỉ để
- * gửi lô chơi "xong chương" kích hoạt hậu trắc. Lô gửi rỗng (choices / miniGames []) — hợp lệ
- * như emptyBatch của PlayFlowTest, không cần dựng cảnh.
- *
  * Số liệu / bản quyền không đếm tổng toàn bảng: import dùng externalId có nanoTime (độc lập JVM),
  * mọi ca tự dựng nhóm / slot / đề riêng. Đồng hồ đóng băng 10:00 02/10/2026 giờ VN — hạn nộp
  * "hôm sau" luôn tương lai, ca quá hạn ghi đề thẳng bằng repo với dueAt trước giờ đóng băng.
@@ -85,24 +74,18 @@ class QuizFlowTest {
     private static final Pattern OTP_IN_MAIL = Pattern.compile(">(\\d{6})</p>");
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
-    /** Bản của test này — ContentFlow 1.0.0/1.0.1, Play 1.0.2, Report 1.0.3 nên 1.0.4 luôn trống. */
-    /** Số hiệu BE tính khi phát hành (PR C 23/10) — một lần mỗi class, xem ContentTestSupport. */
-    private static String version;
-
     /** Hạn nộp mặc định của đề test — 1 ngày sau đồng hồ đóng băng (tương lai, chưa overdue). */
     private static final String DUE_FUTURE = "2026-10-03T03:00:00Z";
 
     @Autowired MockMvc mvc;
-    @Autowired ReleaseChapterRepository releaseChapterRepo;
-    @Autowired GameReleaseRepository releaseRepo;
-    @Autowired ChapterDraftRepository draftRepo;
-    @Autowired ChapterRepository chapterRepo;
     @Autowired AccountRepository accountRepo;
     @Autowired AccountRoleRepository accountRoleRepo;
     @Autowired EntitlementRepository entitlementRepo;
     @Autowired LearnerGroupRepository groupRepo;
     @Autowired QuestionRepository questionRepo;
     @Autowired QuizRepository quizRepo;
+    @Autowired com.doan.game.repository.QuizResultRepository quizResultRepo;
+    @Autowired com.doan.game.repository.LearnerSlotRepository slotRepo;
     @Autowired AuthFlowTest.MailCatcher mailCatcher;
 
     @BeforeEach
@@ -310,11 +293,10 @@ class QuizFlowTest {
                 .andExpect(jsonPath("$.code").value(3005));
     }
 
-    // ------------------------------------------------------------------ 5. kết quả lớp + báo cáo
-    /** summary {assigned 2 (hai dòng ACTIVE), submitted 1, averageScore 1.0}; B attempted false; results/{A} có correctIndex, /{B} → 8003; khối quizzes báo cáo slot + dòng / summary nhóm. */
+    // ------------------------------------------------------------------ 5. kết quả lớp
+    /** summary {assigned 2 (hai dòng ACTIVE), submitted 1, averageScore 1.0}; B attempted false; results/{A} có correctIndex, /{B} → 8003. */
     @Test
-    void classResultsAndReports() throws Exception {
-        releaseVersion();
+    void classResults() throws Exception {
         Room room = newRoom("qzketqua");
         List<String> ids = importPool(room.teacher(), 2);
         Kid a = newKid(room, "HS A");
@@ -357,212 +339,70 @@ class QuizFlowTest {
                         .header("Authorization", "Bearer " + room.teacher()))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value(8003));
-
-        // Báo cáo slot: hai đề publish, A nộp 1 bài, B chưa — cùng dữ liệu.
-        mvc.perform(get("/api/slots/" + a.slotId() + "/report")
-                        .header("Authorization", "Bearer " + room.teacher()))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.result.quizzes.assigned").value(2))
-                .andExpect(jsonPath("$.result.quizzes.submitted").value(1))
-                .andExpect(jsonPath("$.result.quizzes.results[0].quizId").value(quiz1))
-                .andExpect(jsonPath("$.result.quizzes.results[0].title").value("De 1"))
-                .andExpect(jsonPath("$.result.quizzes.results[0].score").value(1))
-                .andExpect(jsonPath("$.result.quizzes.results[0].totalQuestions").value(2))
-                .andExpect(jsonPath("$.result.quizzes.results[0].submittedAt").value(notNullValue()));
-        mvc.perform(get("/api/slots/" + b.slotId() + "/report")
-                        .header("Authorization", "Bearer " + room.teacher()))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.result.quizzes.assigned").value(2))
-                .andExpect(jsonPath("$.result.quizzes.submitted").value(0))
-                .andExpect(jsonPath("$.result.quizzes.results").isEmpty());
-
-        // Báo cáo nhóm: assigned = số đề publish của lớp; submitted / averageScore theo từng dòng và tổng.
-        mvc.perform(get("/api/groups/" + room.groupId() + "/report")
-                        .header("Authorization", "Bearer " + room.teacher()))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.result.summary.quizAssigned").value(2))
-                .andExpect(jsonPath("$.result.summary.quizSubmitted").value(1))
-                .andExpect(jsonPath("$.result.summary.averageScore").value(1.0))
-                .andExpect(jsonPath("$.result.rows[0].slotId").value(a.slotId()))
-                .andExpect(jsonPath("$.result.rows[0].quizAssigned").value(2))
-                .andExpect(jsonPath("$.result.rows[0].quizSubmitted").value(1))
-                .andExpect(jsonPath("$.result.rows[0].averageScore").value(1.0))
-                .andExpect(jsonPath("$.result.rows[1].slotId").value(b.slotId()))
-                .andExpect(jsonPath("$.result.rows[1].quizSubmitted").value(0))
-                .andExpect(jsonPath("$.result.rows[1].averageScore").value(nullValue()));
     }
 
-    // ------------------------------------------------------------------ 6. hậu trắc + dashboard đợt 3
-    /** Bật cờ → A xong chương 1 tự có đề POST_TEST (B không thấy), chương không có câu không tạo, nộp → completed; tắt cờ thì chương đã xong + có câu vẫn không sinh đề; dashboard completed[0].score + QUIZ_SUBMITTED (nhóm 8). */
+    // ------------------------------------------------------------------ 6. hậu trắc của game cũ + dashboard
+    /** 30/12 (game 14 ngày): đề hậu trắc cũ không hiện, không mở được nữa; bài đã nộp vẫn trong completed, dashboard và danh sách giáo viên. */
     @Test
-    void postTestAutoCreatesAndDashboardReflectsIt() throws Exception {
-        releaseVersion();
+    void oldPostTestStaysClosedButSubmittedResultIsKept() throws Exception {
         Room room = newRoom("qzhautrac");
         Kid a = newKid(room, "HS A");
         Kid b = newKid(room, "HS B");
+        String ext = ext("H1A");
+        importAsAdmin("[" + questionJson(ext, 1, true) + "]");
+        String question = questionIdByExternal(ext);
+        Quiz old = new Quiz();
+        old.setGroup(groupRepo.findById(UUID.fromString(room.groupId())).orElseThrow());
+        old.setOwner(old.getGroup().getOwner());
+        old.setTitle("Hậu trắc chương 1");
+        old.setQuestionIds("[\"" + question + "\"]");
+        old.setKind(QuizKind.POST_TEST);
+        old.setChapter(1);
+        old.setPublishedAt(FIXED_CLOCK.instant());
+        String quizId = quizRepo.save(old).getId().toString();
+        com.doan.game.entity.QuizResult done = new com.doan.game.entity.QuizResult();
+        done.setQuiz(old);
+        done.setSlot(slotRepo.findById(UUID.fromString(a.slotId())).orElseThrow());
+        done.setScore(1);
+        done.setSubmittedAt(FIXED_CLOCK.instant());
+        quizResultRepo.save(done);
 
-        // Bật cờ → GET /api/groups thấy postTestEnabled true (200 không result — ApiResponse.ok() Void).
-        mvc.perform(post("/api/groups/" + room.groupId() + "/post-test")
-                        .header("Authorization", "Bearer " + room.teacher())
-                        .contentType(MediaType.APPLICATION_JSON).content("{\"enabled\":true}"))
-                .andExpect(status().isOk());
-        assertThat(postTestEnabled(room.teacher(), room.groupId())).isTrue();
-
-        // Bộ hậu trắc chương 1: 2 câu (kho chung không import lần này — chỉ bộ chương).
-        String ch1a = ext("H1A");
-        String ch1b = ext("H1B");
-        importAsAdmin("[" + questionJson(ch1a, 1, true) + "," + questionJson(ch1b, 1, true) + "]");
-        // Đề hậu trắc chụp MỌI câu chương 1 còn sống — các ca khác trong cùng DB cũng nhập chương 1
-        // (đều theo hợp đồng), nên đếm từ repo thay vì đoán đúng 2.
-        int chapterOneCount = questionRepo.findByChapterAndRetiredAtIsNullOrderByExternalIdAsc(1).size();
-        assertThat(chapterOneCount).isGreaterThanOrEqualTo(2);
-
-        // A xong chương 1 → đề hậu trắc tự sinh trong danh sách; B chưa xong → không thấy.
-        play(a.token(), 1);
-        String listA = mvc.perform(get("/api/learner/quizzes").header("Authorization", "Bearer " + a.token()))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.result.pending.length()").value(1))
-                .andExpect(jsonPath("$.result.pending[0].kind").value("POST_TEST"))
-                .andExpect(jsonPath("$.result.pending[0].chapter").value(1))
-                .andExpect(jsonPath("$.result.pending[0].title").value("Hậu trắc chương 1"))
-                .andExpect(jsonPath("$.result.pending[0].questionCount").value(chapterOneCount))
-                .andExpect(jsonPath("$.result.pending[0].dueAt").value(nullValue()))
-                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
-        String postQuizId = MAPPER.readTree(listA).path("result").path("pending").get(0).path("id").asText();
         mvc.perform(get("/api/learner/quizzes").header("Authorization", "Bearer " + b.token()))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.result.pending").isEmpty());
-
-        // Đề làm không có đáp án — và đúng bộ chương (chứa 2 câu vừa nhập của ca này).
-        String detail = mvc.perform(get("/api/learner/quizzes/" + postQuizId)
-                        .header("Authorization", "Bearer " + a.token()))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.result.questions.length()").value(chapterOneCount))
-                .andExpect(jsonPath("$.result.submission").value(nullValue()))
-                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
-        assertThat(detail).doesNotContain("correctIndex");
-        List<String> detailIds = new ArrayList<>();
-        for (JsonNode n : MAPPER.readTree(detail).path("result").path("questions")) {
-            detailIds.add(n.path("id").asText());
-        }
-        assertThat(detailIds).contains(questionIdByExternal(ch1a), questionIdByExternal(ch1b));
-
-        // A nộp (1 đúng 1 sai) → completed; pending trống.
-        mvc.perform(submit(a.token(), postQuizId, answerJson(questionIdByExternal(ch1a), 0,
-                        questionIdByExternal(ch1b), 1)))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.result.score").value(1));
-        mvc.perform(get("/api/learner/quizzes").header("Authorization", "Bearer " + a.token()))
-                .andExpect(status().isOk())
                 .andExpect(jsonPath("$.result.pending").isEmpty())
-                .andExpect(jsonPath("$.result.completed.length()").value(1))
-                .andExpect(jsonPath("$.result.completed[0].kind").value("POST_TEST"))
-                .andExpect(jsonPath("$.result.completed[0].chapter").value(1))
-                .andExpect(jsonPath("$.result.completed[0].score").value(1));
-
-        // A xong chương 2 (BR-53 19/11: sau khi nộp hậu trắc chương 1) — chương CHƯA có câu → không tạo gì, không lỗi.
-        play(a.token(), 2);
-        mvc.perform(get("/api/learner/quizzes").header("Authorization", "Bearer " + a.token()))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.result.pending").isEmpty())
-                .andExpect(jsonPath("$.result.completed.length()").value(1));
-
-        // Giáo viên thấy đề POST_TEST trong danh sách và kết quả: A đã nộp, B chưa.
-        String teacherList = mvc.perform(get("/api/quizzes?groupId=" + room.groupId())
-                        .header("Authorization", "Bearer " + room.teacher()))
-                .andExpect(status().isOk())
-                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
-        List<JsonNode> postTests = new ArrayList<>();
-        for (JsonNode n : MAPPER.readTree(teacherList).path("result")) {
-            if ("POST_TEST".equals(n.path("kind").asText())) {
-                postTests.add(n);
-            }
+                .andExpect(jsonPath("$.result.completed").isEmpty());
+        for (MockHttpServletRequestBuilder req : List.of(get("/api/learner/quizzes/" + quizId),
+                post("/api/learner/quizzes/" + quizId + "/attempts"),
+                post("/api/learner/quizzes/" + quizId + "/submit").contentType(MediaType.APPLICATION_JSON).content("{\"answers\":[]}"))) {
+            mvc.perform(req.header("Authorization", "Bearer " + b.token()))
+                    .andExpect(status().isNotFound())
+                    .andExpect(jsonPath("$.code").value(8001));
         }
-        assertThat(postTests).hasSize(1);
-        assertThat(postTests.get(0).path("chapter").asInt()).isEqualTo(1);
-        assertThat(postTests.get(0).path("submittedCount").asInt()).isEqualTo(1);
-        mvc.perform(get("/api/quizzes/" + postQuizId + "/results")
-                        .header("Authorization", "Bearer " + room.teacher()))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.result.rows.length()").value(2))
-                .andExpect(jsonPath("$.result.rows[0].attempted").value(true))
-                .andExpect(jsonPath("$.result.rows[1].attempted").value(false));
 
-        // Sửa đề hậu trắc → 8002 (đề hậu trắc không bao giờ sửa được).
-        mvc.perform(put("/api/quizzes/" + postQuizId).header("Authorization", "Bearer " + room.teacher())
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"title\":\"Sua hau trac\",\"questionIds\":[\""
-                                + questionIdByExternal(ch1a) + "\"],\"dueAt\":null}"))
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.code").value(8002));
-
-        // Dashboard của A sau nộp (nhóm 8): completed[0].score + recentActivities[0] là QUIZ_SUBMITTED.
+        mvc.perform(get("/api/learner/quizzes").header("Authorization", "Bearer " + a.token()))
+                .andExpect(jsonPath("$.result.pending").isEmpty())
+                .andExpect(jsonPath("$.result.completed[0].kind").value("POST_TEST"));
         mvc.perform(get("/api/learner/dashboard").header("Authorization", "Bearer " + a.token()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.result.quizzes.completed[0].score").value(1))
-                .andExpect(jsonPath("$.result.quizzes.completed[0].title").value("Hậu trắc chương 1"))
                 .andExpect(jsonPath("$.result.recentActivities[0].type").value("QUIZ_SUBMITTED"))
-                .andExpect(jsonPath("$.result.recentActivities[0].label")
-                        .value("Nộp quiz Hậu trắc chương 1"))
+                .andExpect(jsonPath("$.result.recentActivities[0].label").value("Nộp quiz Hậu trắc chương 1"))
                 .andExpect(jsonPath("$.result.recentActivities[0].at").value(notNullValue()));
 
-        // Tắt cờ → pending biến mất, completed giữ nguyên.
-        mvc.perform(post("/api/groups/" + room.groupId() + "/post-test")
-                        .header("Authorization", "Bearer " + room.teacher())
-                        .contentType(MediaType.APPLICATION_JSON).content("{\"enabled\":false}"))
-                .andExpect(status().isOk());
-        assertThat(postTestEnabled(room.teacher(), room.groupId())).isFalse();
-
-        // 17/11 (Hưng): hậu trắc luôn có — cờ tắt không còn tác dụng. Nhập câu chương 2: chương đã xong → sinh đề.
-        String ch2a = ext("H2A");
-        importAsAdmin("[" + questionJson(ch2a, 2, true) + "]");
-        mvc.perform(get("/api/learner/quizzes").header("Authorization", "Bearer " + a.token()))
+        // Chủ lớp: xem được câu, KHÔNG có đáp án (kho câu hậu trắc dùng chung mọi nhóm); không sửa được.
+        mvc.perform(get("/api/quizzes/" + quizId).header("Authorization", "Bearer " + room.teacher()))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.result.pending.length()").value(1))
-                .andExpect(jsonPath("$.result.pending[0].chapter").value(2))
-                .andExpect(jsonPath("$.result.completed.length()").value(1))
-                .andExpect(jsonPath("$.result.completed[0].chapter").value(1));
-    }
-
-    // ------------------------------------------------------------------ 7. quyền bật / tắt cờ
-    /** FAMILY (quiz v3, 16/11) bật được bằng gói PARENT; không phải chủ → 3004; bật khi hết gói TEACHER → 3005; tắt khi hết gói → vẫn 200. */
-    @Test
-    void postTestFlagPermissions() throws Exception {
-        // 16/11 (quiz v3): phụ huynh bật trên nhóm FAMILY bằng gói PARENT → 200 (v2 trả 8008).
-        String parent = adult("qzcod", PlanKind.PARENT);
-        String familyId = openGroup(parent, "Nha qzcod", "FAMILY");
-        mvc.perform(post("/api/groups/" + familyId + "/post-test")
-                        .header("Authorization", "Bearer " + parent)
-                        .contentType(MediaType.APPLICATION_JSON).content("{\"enabled\":true}"))
-                .andExpect(status().isOk());
-        assertThat(postTestEnabled(parent, familyId)).isTrue();
-
-        // Người không phải chủ → 3004 (trước cả kiểm gói).
-        Room room = newRoom("qztong");
-        String teacher2 = adult("qznhatong", PlanKind.TEACHER);
-        mvc.perform(post("/api/groups/" + room.groupId() + "/post-test")
-                        .header("Authorization", "Bearer " + teacher2)
-                        .contentType(MediaType.APPLICATION_JSON).content("{\"enabled\":true}"))
-                .andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.code").value(3004));
-
-        // Bật khi còn gói → 200; hết gói: bật → 3005, tắt → vẫn 200 (chỉ cần chủ nhóm).
-        mvc.perform(post("/api/groups/" + room.groupId() + "/post-test")
-                        .header("Authorization", "Bearer " + room.teacher())
-                        .contentType(MediaType.APPLICATION_JSON).content("{\"enabled\":true}"))
-                .andExpect(status().isOk());
-        assertThat(postTestEnabled(room.teacher(), room.groupId())).isTrue();
-        revoke(room.teacher(), PlanKind.TEACHER);
-        mvc.perform(post("/api/groups/" + room.groupId() + "/post-test")
-                        .header("Authorization", "Bearer " + room.teacher())
-                        .contentType(MediaType.APPLICATION_JSON).content("{\"enabled\":true}"))
-                .andExpect(status().isPaymentRequired())
-                .andExpect(jsonPath("$.code").value(3005));
-        mvc.perform(post("/api/groups/" + room.groupId() + "/post-test")
-                        .header("Authorization", "Bearer " + room.teacher())
-                        .contentType(MediaType.APPLICATION_JSON).content("{\"enabled\":false}"))
-                .andExpect(status().isOk());
-        assertThat(postTestEnabled(room.teacher(), room.groupId())).isFalse();
+                .andExpect(jsonPath("$.result.questions.length()").value(1))
+                .andExpect(jsonPath("$.result.questions[0].correctIndex").value(nullValue()));
+        mvc.perform(get("/api/quizzes/" + quizId + "/results").header("Authorization", "Bearer " + room.teacher()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.rows[0].attempted").value(true))
+                .andExpect(jsonPath("$.result.rows[1].attempted").value(false));
+        mvc.perform(put("/api/quizzes/" + quizId).header("Authorization", "Bearer " + room.teacher())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"Sua hau trac\",\"questionIds\":[\"" + question + "\"],\"dueAt\":null}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(8002));
     }
 
     // ------------------------------------------------------------------ 8. draft life (Q2, Q3)
@@ -620,39 +460,6 @@ class QuizFlowTest {
                 .andExpect(jsonPath("$.code").value(8001));
     }
 
-    // ------------------------------------------------------------------ 9. hậu trắc luôn có (17/11)
-    /** 17/11 (Hưng): hậu trắc bắt buộc — lớp chưa từng bật cờ vẫn có đề sau chương; cờ tắt không ẩn đề; em chưa xong chương → 8001. */
-    @Test
-    void postTestAlwaysOnRegardlessOfFlag() throws Exception {
-        releaseVersion();
-        Room room = newRoom("qzanhien");
-        Kid a = newKid(room, "HS A");
-        Kid b = newKid(room, "HS B");
-        String q = ext("HOH");
-        importAsAdmin("[" + questionJson(q, 1, true) + "]");
-
-        play(a.token(), 1);
-        String postQuizId = MAPPER.readTree(mvc.perform(get("/api/learner/quizzes")
-                                .header("Authorization", "Bearer " + a.token()))
-                        .andExpect(jsonPath("$.result.pending.length()").value(1))
-                        .andExpect(jsonPath("$.result.pending[0].kind").value("POST_TEST"))
-                        .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8))
-                .path("result").path("pending").get(0).path("id").asText();
-        // Em chưa xong chương: 8001.
-        mvc.perform(submit(b.token(), postQuizId, answerJson(questionIdByExternal(q), 0)))
-                .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.code").value(8001));
-
-        // Cờ cũ tắt cũng không ẩn: vẫn đúng đề đó, nộp được.
-        setPostTest(room, false);
-        mvc.perform(get("/api/learner/quizzes").header("Authorization", "Bearer " + a.token()))
-                .andExpect(jsonPath("$.result.pending.length()").value(1))
-                .andExpect(jsonPath("$.result.pending[0].id").value(postQuizId));
-        mvc.perform(submit(a.token(), postQuizId, answerJson(questionIdByExternal(q), 0)))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.result.quizId").value(postQuizId));
-    }
-
     /** 8001 for a published class test of ANOTHER class: a student only sees quizzes of their own group. */
     @Test
     void studentCannotSubmitQuizOfAnotherClass() throws Exception {
@@ -671,110 +478,7 @@ class QuizFlowTest {
                 .andExpect(jsonPath("$.code").value(8001));
     }
 
-    // ------------------------------------------------------------------ 10. BR-53 hậu trắc bắt buộc (19/11)
-    /** Lớp: xong CH01 → đề hậu trắc có ngay (chưa đọc danh sách); CH02 → 409/7004 tới khi nộp; chơi lại không bị chặn lần nữa. */
-    @Test
-    void postTestGatesNextChapterInClass() throws Exception {
-        assertPostTestGate(newRoom("qzbr53lop"));
-    }
-
-    /** Gia đình bị chặn y như lớp (hậu trắc luôn có từ BE #64). */
-    @Test
-    void postTestGatesNextChapterInFamily() throws Exception {
-        assertPostTestGate(newFamily("qzbr53nha"));
-    }
-
-    /** Chương không có câu hậu trắc → không chặn, postTestRequired null. */
-    @Test
-    void chapterWithoutPostTestPoolDoesNotGate() throws Exception {
-        releaseVersion();
-        Room room = newRoom("qzbr53rong");
-        Kid a = newKid(room, "HS A");
-        // Kho chương 1 dùng chung DB với các ca khác: tạm rút hết câu chương 1, trả lại trong finally.
-        List<Question> live = questionRepo.findByChapterAndRetiredAtIsNullOrderByExternalIdAsc(1);
-        live.forEach(q -> q.setRetiredAt(Instant.parse("2026-10-01T00:00:00Z")));
-        questionRepo.saveAll(live);
-        try {
-            play(a.token(), 1);
-            mvc.perform(get("/api/play/state").header("Authorization", "Bearer " + a.token()))
-                    .andExpect(jsonPath("$.result.continueChapter").value(2))
-                    .andExpect(jsonPath("$.result.postTestRequired").value(nullValue()));
-            play(a.token(), 2);
-        } finally {
-            live.forEach(q -> q.setRetiredAt(null));
-            questionRepo.saveAll(live);
-        }
-    }
-
-    private void assertPostTestGate(Room room) throws Exception {
-        releaseVersion();
-        Kid a = newKid(room, "Be A");
-        String q = ext("BR53");
-        importAsAdmin("[" + questionJson(q, 1, true) + "]");
-
-        play(a.token(), 1);
-        // Đề có ngay lúc xong chương — chưa ai gọi GET /api/learner/quizzes.
-        Quiz postTest = quizRepo.findByGroup_IdAndKindAndChapter(UUID.fromString(room.groupId()),
-                QuizKind.POST_TEST, 1).orElseThrow();
-        String quizId = postTest.getId().toString();
-        mvc.perform(get("/api/play/state").header("Authorization", "Bearer " + a.token()))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.result.continueChapter").value(2))
-                .andExpect(jsonPath("$.result.postTestRequired.chapter").value(1))
-                .andExpect(jsonPath("$.result.postTestRequired.quizId").value(quizId));
-        mvc.perform(get("/api/learner/dashboard").header("Authorization", "Bearer " + a.token()))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.result.progress.postTestRequired.quizId").value(quizId));
-        mvc.perform(playRequest(a.token(), 2, 1))
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.code").value(7004));
-
-        mvc.perform(submit(a.token(), quizId, answerJson(questionIdByExternal(q), 0)))
-                .andExpect(status().isOk());
-        mvc.perform(get("/api/play/state").header("Authorization", "Bearer " + a.token()))
-                .andExpect(jsonPath("$.result.postTestRequired").value(nullValue()));
-        play(a.token(), 2);
-
-        // Chơi lại (lần 2): chương 1 mở ngay, chương 2 dùng lại bài nộp ở lần 1 — không chặn lần nữa.
-        mvc.perform(playRequest(a.token(), 1, 2)).andExpect(status().isOk());
-        mvc.perform(get("/api/play/state").header("Authorization", "Bearer " + a.token()))
-                .andExpect(jsonPath("$.result.attemptIndex").value(2))
-                .andExpect(jsonPath("$.result.postTestRequired").value(nullValue()));
-        mvc.perform(playRequest(a.token(), 2, 2)).andExpect(status().isOk());
-    }
-
-    private void setPostTest(Room room, boolean enabled) throws Exception {
-        mvc.perform(post("/api/groups/" + room.groupId() + "/post-test")
-                        .header("Authorization", "Bearer " + room.teacher())
-                        .contentType(MediaType.APPLICATION_JSON).content("{\"enabled\":" + enabled + "}"))
-                .andExpect(status().isOk());
-        assertThat(postTestEnabled(room.teacher(), room.groupId())).isEqualTo(enabled);
-    }
-
     // ------------------------------------------------------------------ dựng dữ liệu
-    /** Bản "1.0.4" của test này, idempotent: 2 chương tối giản (CH01, CH02) — chỉ để lô chơi "xong chương" chạy được. */
-    private String releaseVersion() throws Exception {
-        if (version == null) {
-            version = ContentTestSupport.publishFresh(mvc, admin(), new ContentTestSupport.Repos(
-                    releaseChapterRepo, releaseRepo, draftRepo, chapterRepo), Map.of("CH01", minimalChapter(1), "CH02", minimalChapter(2)), "quiz flow test");
-        }
-        return version;
-    }
-
-    /** Chương N tối giản — không cảnh choice / minigame, lô rỗng vẫn ghi chaptersDone được. */
-    private static String minimalChapter(int n) {
-        return """
-                {"id":"chapter-%d","title":"Chuong %d cho test quiz","version":"1.0.0",
-                 "initialStats":{"SAVING":50,"HAPPINESS":50},
-                 "sprites":{"MOM":{"neutral":"{{ASSET_BASE}}/a/abc.webp"}},
-                 "scenes":[
-                   {"id":"intro%d","type":"dialogue","background":"{{ASSET_BASE}}/a/bg1.webp","text":"Chao","nextSceneId":"end%d"},
-                   {"id":"end%d","type":"ending"}
-                 ],
-                 "endingRules":{"priorityOrder":["x"],"endings":[]}}
-                """.formatted(n, n, n, n, n);
-    }
-
     /** externalId có nanoTime — import lại lần nữa trong cùng JVM vẫn là inserted, không lệch assertion. */
     private static String ext(String tag) {
         return "QZ" + System.nanoTime() + "-" + tag;
@@ -865,44 +569,11 @@ class QuizFlowTest {
         return new Room(teacher, groupId);
     }
 
-    /** Nhóm FAMILY của một phụ huynh — dùng chung record Room (teacher = chủ nhóm). */
-    private Room newFamily(String prefix) throws Exception {
-        String parent = adult(prefix, PlanKind.PARENT);
-        String groupId = openGroup(parent, "Nha " + prefix, "FAMILY");
-        mvc.perform(post("/api/groups/" + groupId + "/consent")
-                        .header("Authorization", "Bearer " + parent))
-                .andExpect(status().isOk());
-        return new Room(parent, groupId);
-    }
-
     private Kid newKid(Room room, String name) throws Exception {
         String slotBody = mvc.perform(slotRequest(room.teacher(), room.groupId(), name, "123456"))
                 .andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
         return new Kid(extractId(slotBody), childLogin(slotBody, "123456"));
-    }
-
-    private void play(String child, int chapter) throws Exception {
-        mvc.perform(playRequest(child, chapter, 1)).andExpect(status().isOk());
-    }
-
-    private MockHttpServletRequestBuilder playRequest(String child, int chapter, int attempt) {
-        return post("/api/play/chapter").header("Authorization", "Bearer " + child)
-                .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"chapter\":" + chapter + ",\"attemptIndex\":" + attempt + ",\"releaseVersion\":\""
-                        + version + "\",\"choices\":[],\"miniGames\":[]}");
-    }
-
-    private boolean postTestEnabled(String jwt, String groupId) throws Exception {
-        String body = mvc.perform(get("/api/groups").header("Authorization", "Bearer " + jwt))
-                .andExpect(status().isOk())
-                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
-        for (JsonNode n : MAPPER.readTree(body).path("result")) {
-            if (groupId.equals(n.path("id").asText())) {
-                return n.path("postTestEnabled").asBoolean();
-            }
-        }
-        throw new AssertionError("khong thay nhom " + groupId + " trong GET /api/groups: " + body);
     }
 
     private String adult(String prefix, PlanKind kind) throws Exception {
@@ -940,15 +611,6 @@ class QuizFlowTest {
         e.setGrantedBy(a);
         e.setCreatedAt(Instant.now(FIXED_CLOCK));
         entitlementRepo.save(e);
-    }
-
-    /** Thu hồi gói — kiểm "hết gói giữa chừng" mà không cần đợi đồng hồ nhảy (ca 7: bật → 3005, tắt → 200). */
-    private void revoke(String jwt, PlanKind kind) {
-        UUID id = UUID.fromString(subject(jwt));
-        var toDelete = entitlementRepo.findAll().stream()
-                .filter(e -> e.getAccount().getId().equals(id) && e.getKind() == kind)
-                .toList();
-        entitlementRepo.deleteAll(toDelete);
     }
 
     private String registerAndVerify(String email) throws Exception {

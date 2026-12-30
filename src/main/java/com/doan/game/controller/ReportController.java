@@ -1,10 +1,8 @@
 package com.doan.game.controller;
 
 import com.doan.game.DTO.response.ApiResponse;
-import com.doan.game.DTO.response.ClassChapterReportResponse;
-import com.doan.game.DTO.response.ClassCourseReportResponse;
-import com.doan.game.DTO.response.GroupReportResponse;
-import com.doan.game.DTO.response.SlotReportResponse;
+import com.doan.game.DTO.response.ClassReportResponse;
+import com.doan.game.DTO.response.LearnerReportResponse;
 import com.doan.game.service.ReportService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -29,31 +27,17 @@ public class ReportController {
 
     private final ReportService reportService;
 
-    /** Một học sinh, mọi thứ người lớn được xem — chỉ chủ nhóm; WIPED: code / displayName = null. */
+    /** Báo cáo của một bé, phụ huynh và giáo viên xem cùng một mẫu; chỉ chủ nhóm. */
     @GetMapping("/api/slots/{id}/report")
-    public ApiResponse<SlotReportResponse> slotReport(@AuthenticationPrincipal Jwt jwt,
+    public ApiResponse<LearnerReportResponse> slotReport(@AuthenticationPrincipal Jwt jwt,
                                                       @PathVariable UUID id) {
         return ApiResponse.ok(reportService.slotReport(UUID.fromString(jwt.getSubject()), id));
     }
 
-    /** Mọi slot của một nhóm (cả ARCHIVED / WIPED) + tổng kết; nhóm đã đóng lấy bản đóng băng. */
+    /** Báo cáo chung của lớp; chỉ chủ nhóm, nhóm gia đình thì 1001. */
     @GetMapping("/api/groups/{id}/report")
-    public ApiResponse<GroupReportResponse> groupReport(@AuthenticationPrincipal Jwt jwt,
+    public ApiResponse<ClassReportResponse> groupReport(@AuthenticationPrincipal Jwt jwt,
                                                         @PathVariable UUID id) {
         return ApiResponse.ok(reportService.groupReport(UUID.fromString(jwt.getSubject()), id));
-    }
-
-    /** Một chương của nhóm (26/11): bốn nhóm tiến độ, nội dung, lựa chọn trong truyện — số và tỉ lệ BE tính sẵn. */
-    @GetMapping("/api/groups/{id}/reports/chapters/{chapter}")
-    public ApiResponse<ClassChapterReportResponse> chapterReport(@AuthenticationPrincipal Jwt jwt,
-                                                                 @PathVariable UUID id, @PathVariable int chapter) {
-        return ApiResponse.ok(reportService.chapterReport(UUID.fromString(jwt.getSubject()), id, chapter));
-    }
-
-    /** Toàn khoá của nhóm (26/11): tiến độ đủ chương, bài sau chương, tám chủ đề cộng dồn, danh sách em. */
-    @GetMapping("/api/groups/{id}/reports/course")
-    public ApiResponse<ClassCourseReportResponse> courseReport(@AuthenticationPrincipal Jwt jwt,
-                                                               @PathVariable UUID id) {
-        return ApiResponse.ok(reportService.courseReport(UUID.fromString(jwt.getSubject()), id));
     }
 }

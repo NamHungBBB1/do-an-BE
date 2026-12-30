@@ -5,6 +5,11 @@ multiplicities). Crow's foot: `||` exactly one, `|o` / `o|` zero or one, `}o` / 
 Logical and physical relationships use surrogate keys, so they are non-identifying (dashed line).
 Physical level = PostgreSQL 16 production schema; the DDL is in [`schema.sql`](schema.sql).
 
+> **Out of date since 30/12/2026 (14-day game).** Removed: `run_state`, `choice_event`, `mini_game_result`, `concept_mastery`, `achievement`,
+> `daily_summary`, `group_report`, `group_report_row`. Added: `game_run`, `game_choice`, `learner_report`, `class_report`, `learner_slot.goal_name`.
+> The figures and `schema.sql` are generated from the draw.io files and the production database; regenerate them after the switch.
+> The entities in `src/main/java/com/doan/game/entity` are the current model.
+
 ## 1. Conceptual — clusters
 
 Six clusters; each line is the relationship between the lead entities (bold).

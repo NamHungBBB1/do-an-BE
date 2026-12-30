@@ -16,7 +16,7 @@ public final class SlotMapper {
     }
 
     /** locked tính từ lockedUntil (đã do service so với now) — mapper không có đồng hồ. */
-    public static SlotResponse toResponse(LearnerSlot source, boolean locked) {
+    public static SlotResponse toResponse(LearnerSlot source, boolean locked, boolean started) {
         // WIPED: mã vẫn nằm trong DB (không cấp lại cho bé khác) nhưng KHÔNG trả ra API (18/11/2026).
         boolean wiped = source.getStatus() == SlotStatus.WIPED;
         return new SlotResponse(
@@ -25,13 +25,8 @@ public final class SlotMapper {
                 source.getDisplayName(),
                 source.getBadge(),
                 source.getStatus() == null ? null : source.getStatus().name(),
-                locked);
-    }
-
-    /** Slot mới mở / chưa từng sai PIN thì không bị khoá. */
-    public static SlotResponse toResponse(LearnerSlot source) {
-        boolean locked = source.getLockedUntil() != null
-                && source.getLockedUntil().isAfter(java.time.Instant.now());
-        return toResponse(source, locked);
+                locked,
+                source.getGoalName(),
+                started);
     }
 }

@@ -6,9 +6,9 @@ import java.util.List;
 
 /**
  * Nháp mới nhất của một chương KÈM nội dung (23/10): Editor tải lại để sửa tiếp, Reviewer chơi thử trước khi duyệt.
- * content đúng hình dạng chapterNV2GameData, {{ASSET_BASE}} đã thay bằng tiền tố kho file (lưu lại nguyên vậy được —
+ * content theo khuôn days-1, {{ASSET_BASE}} đã thay bằng tiền tố kho file (lưu lại nguyên vậy được —
  * BE tự đổi tiền tố về placeholder khi lưu).
- * warnings: cảnh báo cá nhân hoá của nháp (ràng buộc mềm, không chặn gửi duyệt — Hưng 17/11); rỗng = sạch.
+ * issues: lỗi của cả bốn chương. published: nội dung chương ở bản đang chạy để so thay đổi, null khi chưa phát hành lần nào.
  */
-public record DraftContentResponse(DraftSummaryResponse draft, JsonNode content, List<String> warnings) {
+public record DraftContentResponse(DraftSummaryResponse draft, JsonNode content, JsonNode published, List<ContentIssue> issues) {
 }

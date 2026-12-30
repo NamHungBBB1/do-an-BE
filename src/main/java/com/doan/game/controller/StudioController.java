@@ -1,6 +1,7 @@
 package com.doan.game.controller;
 
 import com.doan.game.DTO.request.CreateReleaseRequest;
+import com.doan.game.DTO.request.GamePreviewRequest;
 import com.doan.game.DTO.request.RecallReleaseRequest;
 import com.doan.game.DTO.request.ReviewDraftRequest;
 import com.doan.game.DTO.request.SubmitDraftRequest;
@@ -8,11 +9,13 @@ import com.doan.game.DTO.response.ApiResponse;
 import com.doan.game.DTO.response.ChapterSummaryResponse;
 import com.doan.game.DTO.response.DraftContentResponse;
 import com.doan.game.DTO.response.DraftSavedResponse;
+import com.doan.game.DTO.response.GamePreviewResponse;
 import com.doan.game.DTO.response.DraftSummaryResponse;
 import com.doan.game.DTO.response.ReleasePlanResponse;
 import com.doan.game.DTO.response.ReleaseSummaryResponse;
 import com.doan.game.service.ContentService;
 import com.fasterxml.jackson.databind.JsonNode;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -49,15 +52,25 @@ public class StudioController {
     private final VoiceSuggestService voiceSuggestService;
     private final VoiceRenderService voiceRenderService;
 
-    /** Body = nguyên object chương theo hình dạng FE (chapterNV2GameData). Lưu đè bản nháp của chương. */
+    /**
+     * Body = nguyên object chương theo khuôn days-1. Lưu đè bản nháp; còn lỗi vẫn lưu, trả trong {@code issues}.
+     * {@code baseRevision}: bản đang mở; máy chủ đã khác → 409 / 6015.
+     */
     @PutMapping("/chapters/{code}/draft")
     public ApiResponse<DraftSavedResponse> saveDraft(@AuthenticationPrincipal Jwt jwt,
                                                          @PathVariable String code,
+                                                         @RequestParam(required = false) Integer baseRevision,
                                                          @RequestBody JsonNode content) {
-        return ApiResponse.ok(contentService.saveDraft(currentAccountId(jwt), code.trim().toUpperCase(), content));
+        return ApiResponse.ok(contentService.saveDraft(currentAccountId(jwt), code.trim().toUpperCase(), baseRevision, content));
     }
 
-    /** Bộ khuôn nội dung (BE quyết khung): Studio dựng form, FE game kiểm schemaVersion. */
+    /** Chơi thử nháp đã lưu của cả bốn chương; trả cùng dạng với POST /api/play/choice. Không ghi gì. */
+    @PostMapping("/preview")
+    public ApiResponse<GamePreviewResponse> preview(@Valid @RequestBody GamePreviewRequest req) {
+        return ApiResponse.ok(contentService.preview(req));
+    }
+
+    /** Khuôn cảnh days-1 + rules. */
     @GetMapping("/scene-schema")
     public ApiResponse<JsonNode> sceneSchema() {
         return ApiResponse.ok(contentService.sceneSchema());

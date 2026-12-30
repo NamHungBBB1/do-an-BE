@@ -5,7 +5,8 @@ import com.doan.game.entity.AccountRole;
 import com.doan.game.entity.Credential;
 import com.doan.game.entity.LearnerGroup;
 import com.doan.game.entity.LearnerSlot;
-import com.doan.game.entity.RunState;
+import com.doan.game.entity.GameRelease;
+import com.doan.game.entity.GameRun;
 import com.doan.game.enums.AuthProvider;
 import com.doan.game.enums.LearningContext;
 import com.doan.game.entity.RoleGrantLog;
@@ -16,7 +17,8 @@ import com.doan.game.repository.AccountRoleRepository;
 import com.doan.game.repository.CredentialRepository;
 import com.doan.game.repository.LearnerGroupRepository;
 import com.doan.game.repository.LearnerSlotRepository;
-import com.doan.game.repository.RunStateRepository;
+import com.doan.game.repository.GameReleaseRepository;
+import com.doan.game.repository.GameRunRepository;
 import com.doan.game.repository.RoleGrantLogRepository;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -67,7 +69,18 @@ class AdminRoleFlowTest {
     @Autowired RoleGrantLogRepository roleGrantLogRepo;
     @Autowired LearnerGroupRepository groupRepo;
     @Autowired LearnerSlotRepository slotRepo;
-    @Autowired RunStateRepository runStateRepo;
+    @Autowired GameRunRepository gameRunRepo;
+    @Autowired GameReleaseRepository gameReleaseRepo;
+    private GameRun run;
+
+    /** Các lớp test dùng chung một H2 và xoá sạch bản phát hành: không để lượt chơi trỏ vào bản nào ở lại. */
+    @org.junit.jupiter.api.AfterEach
+    void dropRun() {
+        if (run != null) {
+            gameRunRepo.delete(run);
+            gameReleaseRepo.delete(run.getRelease());
+        }
+    }
     @Autowired CredentialRepository credentialRepo;
 
     @Test
@@ -273,12 +286,16 @@ class AdminRoleFlowTest {
         s.setFailedAttempts(0);
         s.setCreatedAt(Instant.now());
         s = slotRepo.save(s);
-        RunState run = new RunState();
-        run.setSlot(s);
-        run.setChaptersDone("[1,2]");
-        run.setAttemptIndex(1);
-        run.setUpdatedAt(Instant.parse("2026-10-25T10:00:00Z"));
-        runStateRepo.save(run);
+        GameRelease release = new GameRelease();
+        release.setVersion("t" + System.nanoTime() % 1_000_000_000L);
+        release.setReleasedAt(Instant.now());
+        GameRun played = new GameRun();
+        played.setSlot(s);
+        played.setRelease(gameReleaseRepo.save(release));
+        played.setCurrentDay(5);
+        played.setStartedAt(Instant.parse("2026-10-24T10:00:00Z"));
+        played.setLastPlayedAt(Instant.parse("2026-10-25T10:00:00Z"));
+        run = gameRunRepo.save(played);
 
         // q lọc theo email, không phân biệt hoa thường; xếp theo email.
         String json = mvc.perform(get("/api/admin/accounts/list").with(asAdmin).param("q", tag.toUpperCase(Locale.ROOT)))
@@ -291,8 +308,8 @@ class AdminRoleFlowTest {
                 .andExpect(jsonPath("$.result.items[0].slots[0].context").value("FAMILY"))
                 .andExpect(jsonPath("$.result.items[0].slots[0].status").value("ACTIVE"))
                 .andExpect(jsonPath("$.result.items[0].slots[0].locked").value(false))
-                .andExpect(jsonPath("$.result.items[0].slots[0].chaptersDone[1]").value(2))   // trẻ chơi tới đâu
-                .andExpect(jsonPath("$.result.items[0].slots[0].attemptIndex").value(1))
+                .andExpect(jsonPath("$.result.items[0].slots[0].day").value(5))   // trẻ chơi tới đâu
+                .andExpect(jsonPath("$.result.items[0].slots[0].finished").value(false))
                 .andExpect(jsonPath("$.result.items[0].slots[0].lastPlayedAt").value("2026-10-25T10:00:00Z"))
                 .andExpect(jsonPath("$.result.items[0].roles").isEmpty())
                 .andExpect(jsonPath("$.result.items[1].id").value(editor.getId().toString()))

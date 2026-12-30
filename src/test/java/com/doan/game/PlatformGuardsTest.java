@@ -62,13 +62,12 @@ class PlatformGuardsTest {
     }
 
     @Test
-    void skeletonEndpointIs501() throws Exception {
-        // 16/10: /api/quizzes/{id}/results đã thành API thật (PR quiz) nên endpoint khung giờ là achievements.
-        mvc.perform(get("/api/achievements")
-                        .with(jwt().jwt(j -> j.subject(UUID.randomUUID().toString()))
-                                .authorities(new SimpleGrantedAuthority("TYP_ACCOUNT"))))
-                .andExpect(status().isNotImplemented())
-                .andExpect(jsonPath("$.code").value(1004));
+    void skeletonEndpointIs501() {
+        // 30/12: endpoint khung cuối cùng (achievements) đã gỡ cùng game cũ, nên kiểm thẳng chỗ đổi lỗi.
+        var reply = new com.doan.game.exception.GlobalExceptionHandler()
+                .handleNotImplemented(new UnsupportedOperationException("chua cai dat"));
+        org.assertj.core.api.Assertions.assertThat(reply.getStatusCode().value()).isEqualTo(501);
+        org.assertj.core.api.Assertions.assertThat(reply.getBody().code()).isEqualTo(1004);
     }
 
     @Test

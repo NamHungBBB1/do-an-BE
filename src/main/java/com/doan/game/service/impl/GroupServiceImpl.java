@@ -19,7 +19,6 @@ import com.doan.game.repository.AccountRoleRepository;
 import com.doan.game.repository.LearnerGroupRepository;
 import com.doan.game.repository.LearnerSlotRepository;
 import com.doan.game.service.EntitlementService;
-import com.doan.game.service.ReportService;
 import com.doan.game.service.SlotQuota;
 import com.doan.game.service.SlotQuotaService;
 import lombok.RequiredArgsConstructor;
@@ -51,11 +50,11 @@ public class GroupServiceImpl implements GroupService {
 
     private final LearnerGroupRepository groupRepo;
     private final LearnerSlotRepository slotRepo;
+    private final com.doan.game.repository.GameRunRepository gameRunRepo;
     private final AccountRepository accountRepo;
     private final AccountRoleRepository accountRoleRepo;
     private final EntitlementService entitlementService;
     private final SlotQuotaService quotaService;
-    private final ReportService reportService;
     private final Clock clock;
     private final org.springframework.context.ApplicationEventPublisher events;
 
@@ -188,9 +187,10 @@ public class GroupServiceImpl implements GroupService {
         LearnerGroup group = requireOwnedGroup(callerId, groupId);
         Instant now = Instant.now(clock);
         List<SlotResponse> result = new ArrayList<>();
+        java.util.Set<UUID> started = gameRunRepo.findStartedSlotIds(group.getId());
         for (LearnerSlot slot : slotRepo.findByGroup_IdOrderByCreatedAtAsc(group.getId())) {
             boolean locked = slot.getLockedUntil() != null && slot.getLockedUntil().isAfter(now);
-            result.add(SlotMapper.toResponse(slot, locked));
+            result.add(SlotMapper.toResponse(slot, locked, started.contains(slot.getId())));
         }
         return result;
     }
@@ -237,10 +237,9 @@ public class GroupServiceImpl implements GroupService {
         group.setClosedAt(now);
         group.setOpenContext(null);
         groupRepo.save(group);
-        reportService.freezeOnClose(groupId);
         slotRepo.archiveActiveSlots(groupId, now, SlotStatus.ACTIVE, SlotStatus.ARCHIVED);
-        // 25/11: sau commit, chương có em nộp thêm sau nhận xét gần nhất → một bản nhận xét chốt (ClassReportService).
-        events.publishEvent(new ClassReportService.ClassClosedEvent(groupId));
+        // Sau commit: có em xong thêm từ nhận xét gần nhất thì viết một bản chốt.
+        events.publishEvent(new ReportStore.ClassClosedEvent(groupId));
     }
 
     /**
@@ -314,33 +313,6 @@ public class GroupServiceImpl implements GroupService {
             throw new AppException(ErrorCode.FORBIDDEN);
         }
         return group;
-    }
-
-    /**
-     * 16/10 (quiz.md v2): bật / tắt hậu trắc, idempotent. Chỉ chủ nhóm đang mở (đã đóng → 8008, không phải chủ →
-     * 3004). 16/11 (v3): gia đình cũng bật được — BẬT cần gói đúng loại nhóm còn hạn (CLASS → TEACHER, FAMILY → PARENT,
-     * thiếu → 3005), TẮT chỉ cần chủ nhóm — gói hết hạn vẫn tắt được. Giữ mốc bật lần đầu như confirmConsent.
-     */
-    @Override
-    @Transactional
-    public void setPostTest(UUID callerId, UUID groupId, boolean enabled) {
-        LearnerGroup group = requireOwnedGroup(callerId, groupId);
-        if (group.getClosedAt() != null) {
-            throw new AppException(ErrorCode.GROUP_NOT_CLASS_OR_CLOSED, "Nhóm đã đóng");
-        }
-        if (enabled) {
-            PlanKind needed = group.getContext() == LearningContext.FAMILY ? PlanKind.PARENT : PlanKind.TEACHER;
-            if (!entitlementService.activePlans(callerId).contains(needed)) {
-                throw new AppException(ErrorCode.PLAN_REQUIRED);
-            }
-            if (group.getPostTestEnabledAt() == null) {
-                group.setPostTestEnabledAt(Instant.now(clock));
-                groupRepo.save(group);
-            }
-        } else if (group.getPostTestEnabledAt() != null) {
-            group.setPostTestEnabledAt(null);
-            groupRepo.save(group);
-        }
     }
 
     /**

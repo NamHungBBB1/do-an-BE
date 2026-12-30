@@ -79,7 +79,7 @@ class SlotDeleteFraudTest {
         String child = childLogin(code, "123456");
 
         LearnerSlot before = slotRepo.findById(UUID.fromString(slotId)).orElseThrow();
-        before.setPersonalization("{\"gender\":\"FEMALE\"}");
+        before.setGoalName("Xe của An");
         slotRepo.save(before);
 
         mvc.perform(delete("/api/slots/" + slotId).header("Authorization", "Bearer " + jwt))
@@ -93,7 +93,7 @@ class SlotDeleteFraudTest {
         assertThat(after.getDisplayName()).isNull();
         assertThat(after.getPinHash()).isNull();
         assertThat(after.getBadge()).isNull();
-        assertThat(after.getPersonalization()).isNull();
+        assertThat(after.getGoalName()).isNull();
         assertThat(after.getWipedAt()).isNotNull();
         assertThat(after.getTokenVersion()).isGreaterThanOrEqualTo(1);
 
@@ -130,7 +130,7 @@ class SlotDeleteFraudTest {
                 .andExpect(status().isOk());
     }
 
-    /** Ca 21: slot đã xoá vẫn tính vào `used`; báo cáo nhóm vẫn có dòng, chỉ mất danh tính. */
+    /** Ca 21: slot đã xoá vẫn tính vào `used`; báo cáo của bé vẫn mở được, chỉ mất danh tính. */
     @Test
     void wipedSlotStillCountsAndStaysInTheReport() throws Exception {
         String jwt = parentToken("xoatinh");
@@ -156,13 +156,11 @@ class SlotDeleteFraudTest {
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value(3006));
 
-        // Báo cáo nhóm không lọc status: đủ 4 dòng, dòng đã xoá có displayName / code = null.
-        mvc.perform(get("/api/groups/" + groupId + "/report").header("Authorization", "Bearer " + jwt))
+        // Báo cáo của bé đã xoá vẫn mở được, chỉ mất tên.
+        mvc.perform(get("/api/slots/" + first + "/report").header("Authorization", "Bearer " + jwt))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.result.rows.length()").value(4))
-                .andExpect(jsonPath("$.result.rows[3].status").value("WIPED"))
-                .andExpect(jsonPath("$.result.rows[3].displayName").value(org.hamcrest.Matchers.nullValue()))
-                .andExpect(jsonPath("$.result.rows[3].code").value(org.hamcrest.Matchers.nullValue()));
+                .andExpect(jsonPath("$.result.state").value("NOT_STARTED"))
+                .andExpect(jsonPath("$.result.learner.displayName").doesNotExist());
     }
 
     // ------------------------------------------------------------------ dựng dữ liệu

@@ -29,7 +29,7 @@ public interface SlotService {
     java.util.List<SlotResponse> openSlots(UUID callerId, CreateSlotsRequest req);
 
     /**
-     * Xoá ẩn danh (WIPED: bỏ tên, PIN, cá nhân hoá, badge; giữ mã + dòng + kết quả học — nhận cả
+     * Xoá ẩn danh (WIPED: bỏ tên, PIN, món mục tiêu, badge; giữ mã + dòng + kết quả học — nhận cả
      * ACTIVE lẫn ARCHIVED, WIPED thì 5004), đổi tên + PIN (PATCH, chỉ slot ACTIVE, tên không trùng
      * slot ACTIVE khác trong nhóm), đổi PIN (vẫn ACTIVE, reset bộ đếm sai và thời khoá). Cả ba chỉ
      * chủ nhóm của slot (3004). 18/11/2026 (Q14/Q18).
