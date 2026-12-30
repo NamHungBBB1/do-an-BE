@@ -28,7 +28,6 @@ import com.doan.game.repository.ReflectionAnswerRepository;
 import com.doan.game.repository.ReleaseChapterRepository;
 import com.doan.game.repository.RunStateRepository;
 import com.doan.game.service.PlayService;
-import com.doan.game.service.NotificationService;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -79,10 +78,8 @@ public class PlayServiceImpl implements PlayService {
     private final InspectEventRepository inspectEventRepo;
     private final ReflectionAnswerRepository reflectionAnswerRepo;
     private final QuizSupport quizSupport;
-    private final NotificationService notificationService;
     private final ObjectMapper objectMapper;
     private final Clock clock;
-    private final org.springframework.context.ApplicationEventPublisher events;
 
     // ---------------------------------------------------------- POST /api/play/chapter
     @Override
@@ -203,12 +200,10 @@ public class PlayServiceImpl implements PlayService {
         runStateRepo.save(run);
         // Chuông người lớn (24/11): chương vừa xong → phụ huynh nhận tin của trẻ, giáo viên nhận dòng
         // gộp của lớp. Cùng transaction với lô chơi; gửi lại lô đã xong đã trả sớm ở trên nên không trùng.
-        notificationService.notifyChapterCompleted(slot, req.chapter(), attempt);
         // BR-53: đề hậu trắc của chương vừa xong có ngay (cùng transaction), em không phải mở danh sách quiz mới thấy.
         quizSupport.ensurePostTests(slot.getGroup(), List.of(req.chapter()));
         // 19/11 (khung báo cáo AI 13.3): chương không có hậu trắc / hậu trắc đã nộp ở lần chơi trước → COMPLETE ngay, có bài
         // viết; còn chờ hậu trắc thì việc sinh bài bỏ qua chương này. Chạy sau commit, lỗi không làm hỏng lô.
-        events.publishEvent(new ReportSummaryService.ProgressEvent(slotId));
 
         // Bước 6: đợt 1 chưa có luật cấp thành tựu → luôn rỗng.
         return toBatchResponse(attempt, done, total);
@@ -363,9 +358,7 @@ public class PlayServiceImpl implements PlayService {
         run.setChaptersDone(writeJson(done));
         run.setUpdatedAt(now);
         runStateRepo.save(run);
-        notificationService.notifyChapterCompleted(slot, req.chapter(), attempt);
         quizSupport.ensurePostTests(slot.getGroup(), List.of(req.chapter()));
-        events.publishEvent(new ReportSummaryService.ProgressEvent(slotId));
         return toBatchResponse(attempt, done, total);
     }
 

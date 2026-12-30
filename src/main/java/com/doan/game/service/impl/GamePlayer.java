@@ -68,6 +68,15 @@ final class GamePlayer {
             return scenes.stream().map(Scene::id).filter(id -> WORK.matcher(id).matches()).toList();
         }
 
+        /** Câu mẹ hỏi khi bé chọn lại tấm hình của cảnh này, dùng cho báo cáo. */
+        String recallAsk(String sceneId) {
+            return scenes.stream().filter(s -> s.id.equals(sceneId)).findFirst().map(s -> text(s.json.path("recall"), "ask")).orElse(null);
+        }
+
+        JsonNode rules() {
+            return rules;
+        }
+
         /** Chỉ ngày 1, cho khách chơi thử. */
         Content firstDay() {
             return new Content(scenes.stream().filter(s -> s.json.path("day").asInt() == 1).toList(), rules);

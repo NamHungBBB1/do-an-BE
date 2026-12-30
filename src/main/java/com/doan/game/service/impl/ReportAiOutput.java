@@ -1,516 +1,357 @@
 package com.doan.game.service.impl;
 
+import com.doan.game.service.impl.ReportRules.Card;
+import com.doan.game.service.impl.ReportRules.ClassFacts;
+import com.doan.game.service.impl.ReportRules.Facts;
+import com.doan.game.service.impl.ReportRules.Item;
+import com.doan.game.service.impl.ReportRules.Side;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.text.Normalizer;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
- * Lớp 3 của gói báo cáo người lớn (khung báo cáo AI mục 4): yêu cầu viết gửi AI, schema đầu ra, BE kiểm đầu ra trước khi lưu
- * (BR-51) và ghép bài hiện cho người lớn. Hàm thuần — test gọi thẳng.
- *
- * Đầu ra AI: {overview, decisions[{scene,text}], doingWell[{concept,text}], needsPractice[{concept,text}],
- * tips[{concept,keyPoint,text}]}. Bị loại khi: sai hình; câu văn có mã thô (RAW_CODE — D01.02, CH01_SC02_CHOICE, ITEM_…);
- * mã doingWell không ở mức GOOD; mã needsPractice không ở mức PRACTICE / FAMILIAR; cảnh không có ở đâu trong gói; tips không
- * dựa vào adultKeyPoints; con số (kể cả số viết bằng chữ) không có trong gói; quá số chữ; có từ cấm.
- *
- * 19/11 (đợt D.1, sau lần chạy thật trên production): khái niệm chưa đủ dữ liệu (NO_DATA / noData) KHÔNG còn nằm trong mục
- * nào của AI — BE tự nối dòng "Chưa đủ bài để nhận xét: <tên>" khi ghép bài ({@link #compose}). Prompt nhắm ~150 chữ (giới
- * hạn kiểm vẫn 180) và cấm viết mã; cảnh được chấp nhận nếu xuất hiện bất kỳ đâu trong gói (khung quyết định, lựa chọn).
+ * Lời của báo cáo (hợp đồng báo cáo 30/12, mục 5): gói gửi AI, lời dặn, khuôn trả về và bộ kiểm trước khi lưu. Hàm thuần.
+ * AI chỉ viết lời cho các mục {@link ReportRules} đã xếp; câu chung hỏng thì cả bài phải viết lại, mục nào hỏng thì bỏ mục đó.
  */
 final class ReportAiOutput {
 
-    static final String PROMPT_VERSION = "report-v3";
-    static final int MAX_WORDS_CHAPTER = 180;
-    static final int MAX_WORDS_SUMMARY = 250;
-    /** Độ dài nhắm trong prompt — thấp hơn giới hạn kiểm để AI có chỗ hụt (19/11: 2/4 bài bị loại vì 188–214 chữ). */
-    static final int TARGET_WORDS_CHAPTER = 150;
-    static final int TARGET_WORDS_SUMMARY = 200;
-    /**
-     * Trần KIỂM (26/11) — cao hơn trần ghi trong prompt: 13/18 bài bị loại trên production chỉ vì 184–257 chữ trong khi nội
-     * dung đạt. Prompt vẫn dặn 150 / 180; bài vượt trần kiểm thì {@link #repair} bỏ bớt NGUYÊN mục, không cắt giữa câu.
-     */
-    static final int HARD_MAX_WORDS_CHAPTER = 250;
-    static final int HARD_MAX_WORDS_SUMMARY = 320;
-    /** Mã thô không được lọt vào câu văn cho phụ huynh (RAW_CODE). */
-    static final Pattern RAW_CODE = Pattern.compile("(?<![\\p{L}\\p{N}])(?:CH\\d{2}_|D\\d{2}\\.\\d{2}|ITEM_)|_CH\\d{2}"
-            + "|(?<![\\p{L}\\p{N}])[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+(?![\\p{L}\\p{N}])");
+    static final String PROMPT_VERSION = "days-1";
+    static final int MAX_OVERALL = 45;
+    static final int MAX_TITLE = 14;
+    static final int MAX_TEXT = 60;
+    static final int MAX_CLASS = 60;
 
-    /**
-     * Từ cấm (khung mục 4 ý 3, khung v3 mục 7–8): dán nhãn tính cách / hoàn cảnh của bé hay gia đình, khuyên sản phẩm tài
-     * chính thật. So theo nguyên từ (không khớp giữa chữ), không phân biệt hoa thường.
-     */
     static final List<String> FORBIDDEN = List.of(
             "kém", "lười", "lười biếng", "dốt", "ngu", "ngốc", "chậm hiểu", "hư hỏng", "bất cẩn", "cẩu thả",
             "vô trách nhiệm", "tiêu hoang", "hoang phí", "phung phí", "keo kiệt", "bủn xỉn", "tham lam",
             "ham chơi", "nghèo", "nhà nghèo", "khó khăn về tiền",
             "cổ phiếu", "chứng khoán", "trái phiếu", "tiền ảo", "tiền điện tử", "bitcoin", "crypto", "thẻ tín dụng",
             "vay tiêu dùng", "vay nóng", "quỹ đầu tư");
-    /** Lựa chọn trong truyện không có đúng sai (BR-45) — chỉ cấm trong mục decisions và overview. */
-    static final List<String> FORBIDDEN_FOR_CHOICES = List.of("sai", "sai lầm", "nhầm", "dại", "dở", "tệ", "đúng đắn");
-    /** Số lớn viết bằng chữ: số tiền phải chép chữ số từ gói. */
+    /** Nhãn về con người thêm cho game 14 ngày. */
+    private static final List<String> LABELS = List.of(
+            "tham", "ham tiền", "hám tiền", "thực dụng", "ỷ lại", "nhút nhát", "con hư", "em hư", "ăn gian", "lừa bạn", "xấu tính",
+            "tệ với", "tâm lý", "đua đòi", "ích kỷ", "ích kỉ", "hà tiện", "ki bo", "gian dối", "nói dối", "dối", "thiếu trung thực",
+            "không trung thực", "ăn cắp", "nên phạt", "phạt");
+    /** Bài của lớp nói về cả lớp nên được dùng các từ này. */
+    private static final List<String> CLASS_OK = List.of("trong lớp", "cùng lớp", "trung bình", "hầu hết", "đa số");
+    /** So với bé khác, đoán tương lai. */
+    private static final List<String> COMPARE = List.of(
+            "so với các bạn", "so với bạn", "so với trẻ", "mai này", "đứa trẻ khác", "những đứa trẻ", "trẻ khác", "hơn bạn",
+            "hơn các bạn", "thua các bạn", "bé khác", "lớn lên", "trưởng thành", "sau này", "tương lai", "nguy cơ", "dấu hiệu",
+            "rối loạn", "nghiện", "bẩm sinh", "bản chất");
+    private static final List<String> BANNED = Stream.of(FORBIDDEN, LABELS, CLASS_OK, COMPARE).flatMap(List::stream).toList();
     static final List<String> NUMBER_WORDS = List.of("mười", "mươi", "trăm", "nghìn", "ngàn", "triệu");
-    /** Chữ số đếm đứng trước danh từ đếm được ("năm câu") → đổi ra số rồi kiểm có trong gói. */
-    private static final Map<String, String> DIGIT_WORDS = Map.of("một", "1", "hai", "2", "ba", "3", "bốn", "4", "tư",
-            "4", "năm", "5", "sáu", "6", "bảy", "7", "tám", "8", "chín", "9");
-    private static final Pattern COUNTED = Pattern.compile(
-            "(?<!\\p{L})(một|hai|ba|bốn|tư|năm|sáu|bảy|tám|chín)\\s+(câu|lần|chương|lựa chọn|phương án|bài|mã|quyết định|"
-                    + "khái niệm|mini-game|trò chơi)(?!\\p{L})", Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
-    private static final Pattern NUMBER = Pattern.compile("\\d+(?:[.,]\\d+)*");
-    private static final Pattern THOUSANDS = Pattern.compile("\\d{1,3}(?:[.,]\\d{3})+");
-    private static final Set<String> LOW_BANDS = Set.of("PRACTICE", "FAMILIAR");
+    private static final List<String> DIGITS = List.of("một", "hai", "ba", "bốn", "năm", "sáu", "bảy", "tám", "chín");
+
+    /** Cụm vô hại có chứa từ cấm: bỏ ra ở cả lời lẫn chuyện, nếu không "tham gia" trong chuyện sẽ mở đường cho "Con tham". */
+    private static final Pattern SAFE = pattern("(?<!\\p{L})(tham (gia|quan|khảo)|kém vui|không (hề )?nói dối|hầu hết số|"
+            + "(các|mấy) bạn trong lớp)(?!\\p{L})");
+    private static final Pattern TOKEN = Pattern.compile("\\p{L}+|\\d+|[.,;:!?“”\"|]");
+    private static final Pattern NUMBER = Pattern.compile("\\d+");
+    private static final Pattern RAW_CODE = Pattern.compile("[A-Z0-9]+_[A-Z0-9_]+|(?<!\\p{L})[A-Z]{4,}(?!\\p{L})");
+    private static final Map<String, Pattern> WORDS = new java.util.concurrent.ConcurrentHashMap<>();
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private ReportAiOutput() {
     }
 
-    // ------------------------------------------------------------------ gửi đi
-
-    static int maxWords(JsonNode pkg) {
-        return shortKind(pkg) ? MAX_WORDS_CHAPTER : MAX_WORDS_SUMMARY;
-    }
-
-    static int hardMaxWords(JsonNode pkg) {
-        return shortKind(pkg) ? HARD_MAX_WORDS_CHAPTER : HARD_MAX_WORDS_SUMMARY;
-    }
-
-    static int targetWords(JsonNode pkg) {
-        return shortKind(pkg) ? TARGET_WORDS_CHAPTER : TARGET_WORDS_SUMMARY;
-    }
-
-    /** Bài một chương (của em hoặc của lớp) dùng giới hạn ngắn; tổng kết 8 chương dùng giới hạn dài. */
-    private static boolean shortKind(JsonNode pkg) {
-        String kind = pkg.path("kind").asText();
-        return ReportPackage.CHAPTER.equals(kind) || ReportPackage.CLASS.equals(kind);
-    }
-
-    /** Số chữ viết bằng lời trong prompt (chỉ các mốc độ dài đang dùng). */
-    private static String inWords(int n) {
-        return switch (n) {
-            case 150 -> "một trăm năm mươi";
-            case 180 -> "một trăm tám mươi";
-            case 200 -> "hai trăm";
-            case 250 -> "hai trăm năm mươi";
-            default -> String.valueOf(n);
-        };
-    }
-
-    /** Lớp 3 (systemInstruction). Người đọc PARENT (gói CLASS: TEACHER); gói đi riêng ở tin người dùng. */
-    static String systemPrompt(JsonNode pkg) {
-        if (ReportPackage.CLASS.equals(pkg.path("kind").asText())) {
-            return classSystemPrompt(pkg);
-        }
-        int target = targetWords(pkg);
-        int max = maxWords(pkg);
-        return """
-                Bạn viết bản tóm tắt kết quả học tài chính của MỘT bé cho phụ huynh (người đọc: PARENT), bằng tiếng Việt, \
-                giọng ấm áp, cụ thể, tôn trọng bé. Dữ liệu duy nhất được dùng là gói JSON ở tin nhắn người dùng; không suy \
-                đoán điều gì ngoài gói.
-                Trả về JSON đúng schema, 5 mục:
-                - overview: 2–3 câu tổng quan.
-                - decisions: mỗi phần tử {scene, text} cho một quyết định trong frame.decisions; trường scene chép nguyên \
-                giá trị scene của gói (chỉ là khoá). Trong text, nhắc quyết định bằng chữ phương án bé chọn (trường label), \
-                không nhắc mã. Chỉ nói bé "có" hoặc "chưa có" bước cân nhắc theo đúng trường deliberate; phần tử KHÔNG có trường \n                deliberate thì chỉ kể bé chọn gì, KHÔNG dùng chữ "cân nhắc". Lựa chọn trong truyện không có đúng sai.
-                - doingWell: {concept, text}, CHỈ mã có band = GOOD trong result.concepts. Trong text gọi khái niệm bằng tên \
-                (frame.concepts[].name).
-                - needsPractice: {concept, text}, CHỈ mã có band = PRACTICE hoặc FAMILIAR. Có thể nhắc cụ thể câu bé chưa \
-                làm đúng trong result.wrongItems (label = nội dung câu, chosen = bé chọn, expected = đáp án).
-                - tips: {concept, keyPoint, text}, CHỈ dựa vào frame.concepts[].adultKeyPoints (keyPoint là chỉ số ý, đếm \
-                từ 0). Gói không có adultKeyPoints thì tips là mảng rỗng.
-                Khái niệm có band NO_DATA hoặc nằm trong result.noData: KHÔNG đưa vào mục nào, KHÔNG nhắc tới — hệ thống \
-                tự thêm một dòng "chưa đủ bài để nhận xét".
-                Luật bắt buộc:
-                1. Mọi con số phải có nguyên văn trong gói, viết bằng chữ số đúng như trong gói (ví dụ 5/6, 300.000đ). \
-                Không tự tính phần trăm hay con số mới. Không viết số bằng chữ.
-                2. Độ dài: nhắm khoảng %d chữ (%s chữ), TUYỆT ĐỐI không quá %d chữ (%s chữ), tính tổng mọi mục, đếm \
-                theo khoảng trắng. Mỗi phần tử chỉ 1–2 câu ngắn; bỏ bớt chi tiết thay vì viết dài.
-                3. Không dán nhãn tính cách hay hoàn cảnh của bé hoặc gia đình (ví dụ lười, kém, tiêu hoang, nghèo).
-                4. Không gọi lựa chọn trong truyện là sai hay đúng.
-                5. Không khuyên dùng sản phẩm tài chính thật (cổ phiếu, tiền ảo, thẻ tín dụng, quỹ đầu tư, vay).
-                6. %s
-                7. Trong câu văn TUYỆT ĐỐI không viết mã: mã khái niệm (dạng D01.02), mã cảnh, mã phương án, mã câu hay bất \
-                kỳ chữ IN_HOA nối bằng gạch dưới nào. Mã chỉ được nằm trong trường concept / scene. Gọi khái niệm bằng tên, \
-                gọi quyết định bằng tình huống hoặc chữ phương án.
-                """.formatted(target, inWords(target), max, inWords(max), ReportPackage.STATS_NOTE);
-    }
+    // ------------------------------------------------------------------ gói gửi đi
 
     /**
-     * Nhận xét cả lớp cho giáo viên (25/11). Gói chỉ có số gộp, AI không biết em nào là em nào; không được nhắc riêng một
-     * em. Cùng schema 5 mục và cùng luật kiểm với bài của em (ReportAiOutput.check): decisions dẫn cảnh trong
-     * frame.decisions, doingWell / needsPractice theo band của LỚP, tips chỉ từ adultKeyPoints.
+     * Gói một em: chỉ các mục đủ dữ liệu và các lần chọn được tính. Không có tên bé, mã slot, tên nhóm, món mục tiêu hay ý nghĩ viết
+     * sẵn dưới nút. Bộ kiểm cũng chỉ dựa vào gói này: thứ không gửi thì lời không được dẫn.
      */
-    static String classSystemPrompt(JsonNode pkg) {
-        int target = targetWords(pkg);
-        int max = maxWords(pkg);
-        return """
-                Bạn viết nhận xét kết quả học tài chính của MỘT LỚP sau một chương cho giáo viên (người đọc: TEACHER), \
-                bằng tiếng Việt, giọng chuyên nghiệp, ngắn gọn, hữu ích cho việc dạy. Dữ liệu duy nhất được dùng là gói JSON ở \
-                tin nhắn người dùng: số đã cộng dồn của cả lớp (result.submitted em đã nộp bài sau chương trên result.active \
-                em đang hoạt động); không suy đoán điều gì ngoài gói.
-                Trả về JSON đúng schema, 5 mục:
-                - overview: 2–3 câu tổng quan về lớp.
-                - decisions: mỗi phần tử {scene, text} cho một cảnh trong result.classDecisions; trường scene chép nguyên giá \
-                trị scene của gói. Trong text, nói lớp nghiêng về phương án nào (gọi phương án bằng chữ label trong \
-                frame.decisions, kèm số em trong counts). Lựa chọn trong truyện không có đúng sai; không dùng chữ "cân nhắc".
-                - doingWell: {concept, text}, CHỈ mã có band = GOOD trong result.concepts (mức của cả lớp). Gọi khái niệm bằng \
-                tên (frame.concepts[].name).
-                - needsPractice: {concept, text}, CHỈ mã có band = PRACTICE hoặc FAMILIAR. Gợi ý ngắn nên ôn phần nào.
-                - tips: {concept, keyPoint, text}, CHỈ dựa vào frame.concepts[].adultKeyPoints (keyPoint là chỉ số ý, đếm \
-                từ 0), viết thành gợi ý cho tiết học. Gói không có adultKeyPoints thì tips là mảng rỗng.
-                Khái niệm có band NO_DATA hoặc nằm trong result.noData: KHÔNG đưa vào mục nào, KHÔNG nhắc tới.
-                Luật bắt buộc:
-                1. Mọi con số phải có nguyên văn trong gói, viết bằng chữ số đúng như trong gói. Không tự tính phần trăm hay \
-                con số mới. Không viết số bằng chữ.
-                2. Độ dài: nhắm khoảng %d chữ (%s chữ), TUYỆT ĐỐI không quá %d chữ (%s chữ), tính tổng mọi mục, đếm \
-                theo khoảng trắng. Mỗi phần tử chỉ 1–2 câu ngắn.
-                3. Không nhắc riêng một em nào, không đoán em nào làm gì; không dán nhãn tính cách hay hoàn cảnh.
-                4. Không gọi lựa chọn trong truyện là sai hay đúng; ở mục overview và decisions không dùng các chữ \
-                "sai", "nhầm", "đúng đắn".
-                5. Không khuyên dùng sản phẩm tài chính thật (cổ phiếu, tiền ảo, thẻ tín dụng, quỹ đầu tư, vay).
-                6. Trong câu văn TUYỆT ĐỐI không viết mã: mã khái niệm (dạng D01.02), mã cảnh, mã phương án hay bất kỳ chữ \
-                IN_HOA nối bằng gạch dưới nào. Mã chỉ được nằm trong trường concept / scene.
-                """.formatted(target, inWords(target), max, inWords(max));
-    }
-
-    /**
-     * Gom lô (25/11): tin người dùng là {"packages": [{"id", "package"}]}; mỗi gói là một bài riêng, viết theo đúng lời dặn
-     * của bài lẻ (lấy theo gói đầu — mọi gói trong lô cùng ngăn nên cùng lời dặn). Đo 24/11 (build/exp-gom-lo-2026-11-24):
-     * lô 10 đạt 18/20 bài, ≈ 2,2k token / bài; lô 20 bắt đầu lẫn dữ liệu nên giữ tối đa 10.
-     */
-    static String batchSystemPrompt(JsonNode first) {
-        return """
-                Tin nhắn người dùng là JSON {"packages": [{"id": ..., "package": {...}}]}. MỖI GÓI LÀ MỘT BÀI RIÊNG, hoàn \
-                toàn độc lập: bài của gói nào chỉ dùng dữ liệu trong chính gói đó; TUYỆT ĐỐI không lấy con số, phương án, \
-                khái niệm hay câu chữ từ gói khác. Không so sánh các gói với nhau.
-                Trả về {"items": [...]}, đúng MỘT phần tử cho MỖI gói, cùng thứ tự, chép nguyên id. Mỗi phần tử có id và 5 \
-                mục như mô tả bên dưới; mọi luật bên dưới (kể cả độ dài) áp cho TỪNG bài riêng, không phải tổng cả danh \
-                sách. Trong các luật, "gói" nghĩa là gói của chính bài đó.
-
-                Mô tả một bài:
-                """ + systemPrompt(first);
-    }
-
-    /** Schema lô: items[] = schema bài lẻ + id. */
-    static JsonNode batchResponseSchema() {
-        com.fasterxml.jackson.databind.node.ObjectNode item = responseSchema().deepCopy();
-        com.fasterxml.jackson.databind.node.ArrayNode required = JSON.createArrayNode().add("id");
-        item.path("required").forEach(required::add);
-        item.set("required", required);
-        com.fasterxml.jackson.databind.node.ObjectNode props = JSON.createObjectNode();
-        props.set("id", JSON.createObjectNode().put("type", "STRING"));
-        item.path("properties").fields().forEachRemaining(e -> props.set(e.getKey(), e.getValue()));
-        item.set("properties", props);
-        com.fasterxml.jackson.databind.node.ObjectNode out = JSON.createObjectNode().put("type", "OBJECT");
-        out.putArray("required").add("items");
-        out.putObject("properties").putObject("items").put("type", "ARRAY").set("items", item);
-        return out;
-    }
-
-    /** Schema đầu ra cho Gemini (OpenAPI subset). */
-    static JsonNode responseSchema() {
-        return read("""
-                {"type":"OBJECT","required":["overview","decisions","doingWell","needsPractice","tips"],"properties":{
-                 "overview":{"type":"STRING"},
-                 "decisions":{"type":"ARRAY","items":{"type":"OBJECT","required":["scene","text"],
-                   "properties":{"scene":{"type":"STRING"},"text":{"type":"STRING"}}}},
-                 "doingWell":{"type":"ARRAY","items":{"type":"OBJECT","required":["concept","text"],
-                   "properties":{"concept":{"type":"STRING"},"text":{"type":"STRING"}}}},
-                 "needsPractice":{"type":"ARRAY","items":{"type":"OBJECT","required":["concept","text"],
-                   "properties":{"concept":{"type":"STRING"},"text":{"type":"STRING"}}}},
-                 "tips":{"type":"ARRAY","items":{"type":"OBJECT","required":["concept","keyPoint","text"],
-                   "properties":{"concept":{"type":"STRING"},"keyPoint":{"type":"INTEGER"},"text":{"type":"STRING"}}}}}}
-                """);
-    }
-
-    // ------------------------------------------------------------------ kiểm đầu ra
-
-    private static Map<String, String> bandsOf(JsonNode pkg) {
-        Map<String, String> bands = new java.util.HashMap<>();
-        pkg.path("result").path("concepts").forEach(c -> bands.put(c.path("id").asText(), c.path("band").asText()));
-        return bands;
-    }
-
-    private static Set<String> scenesOf(JsonNode pkg) {
-        Set<String> scenes = new HashSet<>();
-        for (String key : List.of("scene", "chosen", "id")) {
-            pkg.findValues(key).forEach(v -> {
-                if (v.isTextual()) {
-                    scenes.add(v.asText());
-                }
+    static ObjectNode learnerPackage(Facts f, String you) {
+        ObjectNode pkg = JSON.createObjectNode().put("kind", AiJobQueue.LEARNER_REPORT).put("you", you);
+        Map<Integer, Card> byStep = new HashMap<>();
+        f.cards().stream().filter(c -> c.measure() != null && c.skipped() == null).forEach(c -> byStep.put(c.step(), c));
+        ArrayNode items = pkg.putArray("items");
+        Set<Integer> used = new LinkedHashSet<>();
+        for (Item i : f.items()) {
+            if (ReportRules.UNSURE.equals(i.section())) continue;
+            ObjectNode o = items.addObject().put("measure", i.measure()).put("section", i.section()).put("label", i.label());
+            if (i.reading() != null) o.put("reading", i.reading());
+            ArrayNode cards = o.putArray("cards");
+            i.cards().stream().filter(byStep::containsKey).forEach(s -> {
+                cards.add(s);
+                used.add(s);
             });
         }
-        return scenes;
+        ArrayNode cards = pkg.putArray("cards");
+        used.stream().sorted().map(byStep::get).forEach(c -> {
+            ObjectNode o = cards.addObject().put("id", c.step()).put("measure", c.measure().key()).put("day", c.day())
+                    .put("when", c.measure().context()).put("did", c.measure().fact()).put("extent", c.extent())
+                    .put("coinsBefore", c.coinsBefore()).put("coinsAfter", c.coinsAfter());
+            o.set("story", JSON.valueToTree(c.story()));
+            o.set("after", JSON.valueToTree(c.after()));
+        });
+        return pkg;
     }
 
-    private static Map<String, Integer> keyPointsOf(JsonNode pkg) {
-        Map<String, Integer> keyPoints = new java.util.HashMap<>();
-        pkg.path("frame").path("concepts").forEach(c -> keyPoints.put(c.path("id").asText(),
-                c.path("adultKeyPoints").size()));
-        return keyPoints;
+    /** Gói lớp: chỉ số đã cộng, không có dòng nào của từng em. */
+    static ObjectNode classPackage(ClassFacts c) {
+        ObjectNode pkg = JSON.createObjectNode().put("kind", AiJobQueue.CLASS_REPORT).put("finished", c.finished());
+        pkg.set("measures", JSON.valueToTree(c.measures()));
+        ArrayNode shifts = pkg.putArray("shifts");
+        c.shifts().forEach(s -> {
+            ObjectNode o = shifts.addObject().put("measure", s.measure()).put("label", s.label()).put("total", s.total());
+            o.set("first", side(s.first(), s.total()));
+            o.set("second", side(s.second(), s.total()));
+        });
+        return pkg;
     }
 
-    private static int wordCount(JsonNode out) {
-        String all = String.join("\n", texts(out, List.of("overview", "decisions", "doingWell", "needsPractice", "tips")));
-        return all.isBlank() ? 0 : all.trim().split("\\s+").length;
+    private static ObjectNode side(Side s, int total) {
+        ObjectNode o = JSON.createObjectNode().put("day", s.day()).put("question", s.question());
+        ArrayNode picks = o.putArray("picks");
+        picks.addObject().put("text", s.showsText()).put("count", s.shows());
+        picks.addObject().put("text", s.notText()).put("count", total - s.shows());
+        return o;
+    }
+
+    // ------------------------------------------------------------------ lời dặn, khuôn trả về
+
+    static boolean isClass(JsonNode pkg) {
+        return AiJobQueue.CLASS_REPORT.equals(pkg.path("kind").asText());
+    }
+
+    static String systemPrompt(JsonNode pkg) {
+        return isClass(pkg) ? """
+                Bạn viết 1–2 câu tiếng Việt cho giáo viên đọc về cách cả lớp chọn trong một game kể chuyện về tiền, dài 14 ngày. \
+                Mỗi điều được hỏi hai lần ở hai hoàn cảnh khác nhau. Dữ liệu duy nhất được dùng là gói JSON ở tin nhắn người dùng: \
+                measures đếm số em (both: cả hai lần đều vậy, mixed: hai lần chọn khác nhau, neither: không lần nào, unsure: chưa \
+                đủ để biết), shifts là những chỗ lớp đổi ý nhiều nhất giữa hai hoàn cảnh.
+                Trả về JSON {"text": "...", "measures": ["MÃ", "MÃ"]}. text tối đa %d chữ, nối ít nhất hai điều; measures là mã của \
+                những điều đã nhắc tới.
+                Luật bắt buộc:
+                1. Không ghi con số nào, kể cả số viết bằng chữ. Nói "nhiều em", "phần lớn lớp".
+                2. Gọi học sinh là "em". Không viết mã trong text.
+                3. Không dán nhãn con người (tham, kém, keo kiệt, nói dối…), không so với lớp khác, không đoán tương lai.
+                4. Chỉ nói điều số liệu cho thấy, không đoán vì sao các em chọn vậy.""".formatted(MAX_CLASS) : """
+                Bạn viết lời cho báo cáo về một bé vừa chơi xong một game kể chuyện về tiền, dài 14 ngày. Hệ thống đã xếp sẵn các mục; \
+                bạn chỉ viết lời, không đổi mục. Dữ liệu duy nhất được dùng là gói JSON ở tin nhắn người dùng: items là các mục \
+                (TRAITS nét thấy cả hai lần, STRENGTHS điểm mạnh, WATCH nên để ý thêm, DEPENDS hai lần chọn khác nhau tuỳ hoàn cảnh), \
+                cards là các lần bé chọn: when là hoàn cảnh, did là việc bé làm, story và after là chuyện trước và sau lúc chọn.
+                Gọi bé đúng bằng chữ ở trường "you" của gói ("con" hoặc "em"). Viết tiếng Việt đời thường, câu ngắn, cụ thể.
+                Trả về JSON:
+                - overall: {text, cards}. 1–3 câu, tối đa %d chữ, chỉ nói điều có ít nhất hai lần chọn làm chứng. cards là id của 2 \
+                đến 5 lần chọn làm chứng, thuộc ít nhất hai mục khác nhau.
+                - items: mỗi mục trong gói tối đa một phần tử {measure, title, text, cards}. title tối đa %d chữ, nói đúng ý của mục \
+                đó; text tối đa %d chữ, kể hoàn cảnh nào thì bé làm gì; cards chỉ lấy id trong cards của chính mục đó.
+                Luật bắt buộc:
+                1. Con số phải có trong các lần chọn được dẫn, kể cả số xu trước và sau. Đếm số lần thì viết bằng chữ.
+                2. Không dán nhãn con người (tham, kém, keo kiệt, nói dối…), không so với bé khác, không đoán tương lai.
+                3. Không đoán bé nghĩ gì hay sợ gì; chỉ kể hoàn cảnh và việc bé làm.
+                4. Không viết ngược với mục: mục là "Sĩ diện" thì không viết bé không sĩ diện.
+                5. Không viết mã trong text và title. Không nói về điểm số, xếp hạng hay đúng sai.""".formatted(MAX_OVERALL, MAX_TITLE, MAX_TEXT);
+    }
+
+    static String batchSystemPrompt(JsonNode pkg) {
+        return systemPrompt(pkg) + """
+
+                Tin nhắn người dùng có NHIỀU gói trong packages, mỗi gói một id và không liên quan nhau. Viết riêng từng gói, chỉ dùng dữ \
+                liệu của đúng gói đó. Trả về JSON {"reports": [...]}, mỗi phần tử có đủ các trường ở trên và thêm "id" chép nguyên id của gói.""";
+    }
+
+    static JsonNode responseSchema(JsonNode pkg) {
+        String cards = "\"cards\":{\"type\":\"ARRAY\",\"items\":{\"type\":\"INTEGER\"}}";
+        return read(isClass(pkg)
+                ? "{\"type\":\"OBJECT\",\"required\":[\"text\",\"measures\"],\"properties\":{\"text\":{\"type\":\"STRING\"},"
+                + "\"measures\":{\"type\":\"ARRAY\",\"items\":{\"type\":\"STRING\"}}}}"
+                : "{\"type\":\"OBJECT\",\"required\":[\"overall\",\"items\"],\"properties\":{\"overall\":{\"type\":\"OBJECT\","
+                + "\"required\":[\"text\",\"cards\"],\"properties\":{\"text\":{\"type\":\"STRING\"}," + cards + "}},"
+                + "\"items\":{\"type\":\"ARRAY\",\"items\":{\"type\":\"OBJECT\",\"required\":[\"measure\",\"title\",\"text\",\"cards\"],"
+                + "\"properties\":{\"measure\":{\"type\":\"STRING\"},\"title\":{\"type\":\"STRING\"},\"text\":{\"type\":\"STRING\"},"
+                + cards + "}}}}}");
+    }
+
+    static JsonNode batchResponseSchema(JsonNode pkg) {
+        ObjectNode one = (ObjectNode) responseSchema(pkg);
+        ((ArrayNode) one.path("required")).insert(0, "id");
+        ((ObjectNode) one.path("properties")).putObject("id").put("type", "STRING");
+        ObjectNode out = JSON.createObjectNode().put("type", "OBJECT");
+        out.putArray("required").add("reports");
+        out.putObject("properties").putObject("reports").put("type", "ARRAY").set("items", one);
+        return out;
+    }
+
+    // ------------------------------------------------------------------ kiểm lời trước khi lưu
+
+    /** {@code words}: phần được giữ, null khi cả bài phải viết lại; {@code errors}: lý do, lỗi của câu chung đứng đầu. */
+    record Checked(ObjectNode words, List<String> errors) {
+    }
+
+    /** Kiểm lời thô của AI theo đúng loại gói. */
+    static Checked check(JsonNode pkg, String raw) {
+        JsonNode words;
+        try {
+            words = JSON.readTree(raw == null ? "" : raw);
+        } catch (JsonProcessingException e) {
+            return new Checked(null, List.of("SHAPE"));
+        }
+        if (!isClass(pkg)) return checkWords(pkg, words);
+        String error = checkClassWords(pkg, words);
+        if (error != null) return new Checked(null, List.of(error));
+        ObjectNode kept = JSON.createObjectNode().put("text", words.path("text").asText());
+        kept.set("measures", words.path("measures"));
+        return new Checked(kept, List.of());
     }
 
     /**
-     * Sửa thay vì loại (26/11): bỏ NGUYÊN phần tử phạm luật cục bộ (cảnh lạ, sai mức, tips ngoài adultKeyPoints, câu có mã
-     * thô) rồi, nếu còn quá dài, bỏ dần phần tử cuối theo thứ tự tips → doingWell → decisions → needsPractice. Không bao giờ
-     * sửa chữ hay cắt giữa câu; overview giữ nguyên. Trả lại raw khi không đọc được — {@link #check} vẫn là chốt cuối.
+     * Máy không bắt được lời nói ngược mục ("Con không hề sĩ diện" ở mục Sĩ diện), nên API luôn trả {@code label} cạnh
+     * {@code title}.
      */
-    static String repair(String pkgText, String raw) {
-        JsonNode pkg = read(pkgText);
-        JsonNode parsed = read(raw);
-        if (pkg == null || parsed == null || !parsed.isObject()) {
-            return raw;
-        }
-        com.fasterxml.jackson.databind.node.ObjectNode out = parsed.deepCopy();
-        Map<String, String> bands = bandsOf(pkg);
-        Set<String> scenes = scenesOf(pkg);
-        Map<String, Integer> keyPoints = keyPointsOf(pkg);
-        boolean changed = false;
-        for (String sec : List.of("decisions", "doingWell", "needsPractice", "tips")) {
-            if (!out.path(sec).isArray()) {
+    static Checked checkWords(JsonNode pkg, JsonNode words) {
+        Map<Integer, JsonNode> cards = new HashMap<>();
+        pkg.path("cards").forEach(c -> cards.put(c.path("id").asInt(), c));
+        Map<String, Set<Integer>> allowed = new HashMap<>();
+        pkg.path("items").forEach(i -> allowed.put(i.path("measure").asText(), steps(i.path("cards"))));
+
+        List<String> errors = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        ArrayNode items = JSON.createArrayNode();
+        for (JsonNode w : words.path("items")) {
+            String measure = w.path("measure").asText();
+            Set<Integer> cited = steps(w.path("cards"));
+            String e = !allowed.containsKey(measure) || seen.contains(measure) ? "MEASURE"
+                    : cited == null || cited.isEmpty() || !allowed.get(measure).containsAll(cited) ? "CARDS"
+                    : badText(w.path("title"), MAX_TITLE, source(cited, cards), List.of());
+            if (e == null) e = badText(w.path("text"), MAX_TEXT, source(cited, cards), List.of());
+            if (e != null) {
+                errors.add(measure + ": " + e);
                 continue;
             }
-            java.util.Iterator<JsonNode> it = out.path(sec).elements();
-            while (it.hasNext()) {
-                JsonNode e = it.next();
-                String code = e.path("concept").asText();
-                int idx = e.path("keyPoint").asInt(-1);
-                boolean bad = !e.path("text").isTextual() || RAW_CODE.matcher(nfc(e.path("text").asText())).find()
-                        || switch (sec) {
-                            case "decisions" -> !scenes.contains(e.path("scene").asText());
-                            case "doingWell" -> !"GOOD".equals(bands.get(code));
-                            case "needsPractice" -> !LOW_BANDS.contains(bands.getOrDefault(code, ""));
-                            default -> idx < 0 || idx >= keyPoints.getOrDefault(code, 0);
-                        };
-                if (bad) {
-                    it.remove();
-                    changed = true;
-                }
-            }
+            seen.add(measure);
+            items.addObject().put("measure", measure).put("title", w.path("title").asText()).put("text", w.path("text").asText())
+                    .set("cards", JSON.valueToTree(cited));
         }
-        int max = hardMaxWords(pkg);
-        for (String sec : List.of("tips", "doingWell", "decisions", "needsPractice")) {
-            JsonNode a = out.path(sec);
-            while (a.isArray() && !a.isEmpty() && wordCount(out) > max) {
-                ((com.fasterxml.jackson.databind.node.ArrayNode) a).remove(a.size() - 1);
-                changed = true;
-            }
+
+        JsonNode o = words.path("overall");
+        Set<Integer> cited = steps(o.path("cards"));
+        String e = cited == null || cited.size() < 2 || cited.size() > 5 || !cards.keySet().containsAll(cited) ? "CARDS"
+                : cited.stream().map(c -> cards.get(c).path("measure").asText()).distinct().count() < 2 ? "ONE_MEASURE"
+                : badText(o.path("text"), MAX_OVERALL, source(cited, cards), List.of());
+        if (e != null) {
+            errors.add(0, "overall: " + e);
+            return new Checked(null, errors);
         }
-        return changed ? out.toString() : raw;
+        ObjectNode kept = JSON.createObjectNode();
+        kept.putObject("overall").put("text", o.path("text").asText()).set("cards", JSON.valueToTree(cited));
+        kept.set("items", items);
+        return new Checked(kept, errors);
     }
 
-    /** Luật bị vi phạm (mã + chi tiết ngắn) hoặc null khi đạt. pkgText = gói nguyên văn (AiJob.input). */
-    static String check(String pkgText, String raw) {
-        JsonNode pkg = read(pkgText);
-        JsonNode out = read(raw);
-        if (out == null || !out.isObject() || !out.path("overview").isTextual() || out.path("overview").asText().isBlank()) {
-            return "SHAPE: không phải JSON có overview";
-        }
-        for (String sec : List.of("decisions", "doingWell", "needsPractice", "tips")) {
-            JsonNode a = out.path(sec);
-            if (!a.isMissingNode() && !a.isNull() && !a.isArray()) {
-                return "SHAPE: " + sec + " không phải mảng";
-            }
-            for (JsonNode it : a) {
-                if (!it.path("text").isTextual()) {
-                    return "SHAPE: " + sec + " thiếu text";
-                }
-            }
-        }
-        if (pkg == null) {
-            return "SHAPE: gói hỏng";
-        }
-        String all = nfc(String.join("\n", texts(out, List.of("overview", "decisions", "doingWell", "needsPractice",
-                "tips"))));
-        Matcher rawCode = RAW_CODE.matcher(all);
-        if (rawCode.find()) {
-            return "RAW_CODE: " + rawCode.group();
-        }
-        Map<String, String> bands = bandsOf(pkg);
-        for (JsonNode it : out.path("doingWell")) {
-            String code = it.path("concept").asText();
-            if (!"GOOD".equals(bands.get(code))) {
-                return "DOING_WELL_BAND: " + code;
-            }
-        }
-        for (JsonNode it : out.path("needsPractice")) {
-            String code = it.path("concept").asText();
-            if (!LOW_BANDS.contains(bands.getOrDefault(code, ""))) {
-                return "NEEDS_PRACTICE_BAND: " + code;
-            }
-        }
-        // Cảnh hợp lệ = mọi giá trị scene / chosen / id có trong gói (khung quyết định + lựa chọn của bé). 19/11: AI dẫn một
-        // cảnh có trong lựa chọn của bé mà khung không liệt kê → UNKNOWN_SCENE oan.
-        Set<String> scenes = scenesOf(pkg);
-        for (JsonNode it : out.path("decisions")) {
-            if (!scenes.contains(it.path("scene").asText())) {
-                return "UNKNOWN_SCENE: " + it.path("scene").asText();
-            }
-        }
-        // BR-45: nhận xét "cân nhắc" phải khớp nhãn của lựa chọn bé. Lỗi thật 19/11 (CH05): lựa chọn KHÔNG có nhãn (gói bỏ
-        // trường deliberate) mà AI vẫn viết "chưa có bước cân nhắc" → phụ huynh hiểu sai về bé.
-        Map<String, JsonNode> chosen = new java.util.HashMap<>();
-        pkg.path("result").path("decisions").forEach(d -> chosen.put(d.path("scene").asText(), d));
-        for (JsonNode it : out.path("decisions")) {
-            JsonNode d = chosen.get(it.path("scene").asText());
-            if (d == null) {
-                continue;
-            }
-            String t = nfc(it.path("text").asText()).toLowerCase(Locale.ROOT);
-            boolean negative = t.contains("chưa có bước cân nhắc") || t.contains("chưa cân nhắc")
-                    || t.contains("không cân nhắc") || t.contains("không có bước cân nhắc");
-            JsonNode label = d.path("deliberate");
-            if (t.contains("cân nhắc") && (!label.isBoolean() || label.asBoolean() == negative)) {
-                return "DELIBERATE_MISMATCH: " + it.path("scene").asText();
-            }
-        }
-        Map<String, Integer> keyPoints = keyPointsOf(pkg);
-        for (JsonNode it : out.path("tips")) {
-            int idx = it.path("keyPoint").asInt(-1);
-            if (idx < 0 || idx >= keyPoints.getOrDefault(it.path("concept").asText(), 0)) {
-                return "TIPS_NOT_FROM_KEY_POINTS: " + it.path("concept").asText();
-            }
-        }
+    /** Số của lớp đổi mỗi khi có em chơi xong, nên lời của lớp không ghi số. Null là đạt. */
+    static String checkClassWords(JsonNode pkg, JsonNode words) {
+        if (!words.path("text").isTextual()) return "SHAPE";
+        Set<String> known = new HashSet<>();
+        pkg.path("measures").forEach(m -> known.add(m.path("measure").asText()));
+        Set<String> cited = new HashSet<>();
+        words.path("measures").forEach(m -> cited.add(m.asText()));
+        if (!words.path("measures").isArray() || cited.size() < 2 || !known.containsAll(cited)) return "MEASURES";
+        String text = nfc(words.path("text").asText());
+        if (NUMBER.matcher(text).find() || DIGITS.stream().anyMatch(d -> has(text, d + " em"))) return "NUMBER";
+        return badText(words.path("text"), MAX_CLASS, "", CLASS_OK);
+    }
 
-        Set<String> allowed = numbers(nfc(pkgText));
-        Matcher m = NUMBER.matcher(all);
-        while (m.find()) {
-            if (!allowed.contains(norm(m.group()))) {
-                return "NUMBER_NOT_IN_PACKAGE: " + m.group();
-            }
+    /** {@code source}: chữ trong các lần chọn được dẫn; từ và số có sẵn trong đó thì được nhắc lại. Null là đạt. */
+    private static String badText(JsonNode node, int maxWords, String source, List<String> allowed) {
+        if (!node.isTextual() || node.asText().isBlank()) return "SHAPE";
+        String text = SAFE.matcher(nfc(node.asText())).replaceAll(" … ");
+        String from = SAFE.matcher(nfc(source)).replaceAll(" … ");
+        if (text.strip().split("\\s+").length > maxWords || text.length() > maxWords * 8) return "TOO_LONG";
+        if (RAW_CODE.matcher(text).find()) return "RAW_CODE";
+        for (String w : BANNED) {
+            if (!allowed.contains(w) && has(text, w) && !quoted(text, from, w)) return "BANNED: " + w;
         }
-        // ponytail: chỉ bắt chữ số đơn trước danh từ đếm ("năm câu") và từ chỉ số lớn; "mười hai câu" bắt được "hai câu".
-        Matcher w = COUNTED.matcher(all);
-        while (w.find()) {
-            if (!allowed.contains(DIGIT_WORDS.get(w.group(1).toLowerCase(Locale.ROOT)))) {
-                return "NUMBER_NOT_IN_PACKAGE: " + w.group();
-            }
-        }
-        String hit = firstWord(all, NUMBER_WORDS);
-        if (hit != null) {
-            return "NUMBER_WORD: " + hit;
-        }
-        int words = all.isBlank() ? 0 : all.trim().split("\\s+").length;
-        if (words > hardMaxWords(pkg)) {
-            return "TOO_LONG: " + words + " > " + hardMaxWords(pkg);
-        }
-        // Từ cấm có ngay trong tên / mục tiêu khái niệm của gói (ví dụ "thẻ tín dụng" ở chương tín dụng) là nói về bài học,
-        // không phải khuyên dùng → cho phép.
-        StringBuilder topic = new StringBuilder();
-        pkg.path("frame").path("concepts").forEach(c -> topic.append(c.path("name").asText("")).append('\n')
-                .append(c.path("objective").asText("")).append('\n'));
-        String topicText = nfc(topic.toString());
-        hit = firstWord(all, FORBIDDEN.stream().filter(fw -> firstWord(topicText, List.of(fw)) == null).toList());
-        if (hit != null) {
-            return "FORBIDDEN_WORD: " + hit;
-        }
-        hit = firstWord(nfc(String.join("\n", texts(out, List.of("overview", "decisions")))), FORBIDDEN_FOR_CHOICES);
-        if (hit != null) {
-            return "CHOICE_JUDGED: " + hit;
+        Set<String> known = new HashSet<>(all(NUMBER, from));
+        for (String n : all(NUMBER, text)) if (!known.contains(n)) return "NUMBER: " + n;
+        for (String w : NUMBER_WORDS) if (has(text, w) && !has(from, w)) return "NUMBER: " + w;
+        for (int i = 0; i < DIGITS.size(); i++) {
+            String xu = DIGITS.get(i) + " xu";
+            if (has(text, xu) && !known.contains(String.valueOf(i + 1)) && !has(from, xu)) return "NUMBER: " + DIGITS.get(i);
         }
         return null;
     }
 
-    /**
-     * Bài hiện cho người lớn: tổng quan + các mục có tiêu đề (mục rỗng thì bỏ) + dòng "Chưa đủ bài để nhận xét: <tên>" do BE
-     * viết từ gói (AI không nói về các mã này). Đầu ra không phải JSON → trả nguyên văn.
-     */
-    static String compose(String pkgText, String raw) {
-        JsonNode out = read(raw);
-        if (out == null || !out.isObject() || !out.path("overview").isTextual()) {
-            return raw;
+    /** Từ cấm chỉ được nhắc lại khi đi cùng một từ đứng cạnh, y như trong chuyện. */
+    private static boolean quoted(String text, String from, String word) {
+        List<String> a = all(TOKEN, text.toLowerCase(Locale.ROOT));
+        String b = " " + String.join(" ", all(TOKEN, from.toLowerCase(Locale.ROOT))) + " ";
+        int k = word.split(" ").length;
+        for (int i = 0; i + k <= a.size(); i++) {
+            if (!String.join(" ", a.subList(i, i + k)).equals(word)) continue;
+            if (!inStory(a, i - 1, i + k, b) && !inStory(a, i, i + k + 1, b)) return false;
         }
-        List<String> parts = new ArrayList<>();
-        parts.add(out.path("overview").asText().trim());
-        boolean cls = ReportPackage.CLASS.equals(String.valueOf(read(pkgText) == null ? null
-                : read(pkgText).path("kind").asText()));
-        section(parts, out, "decisions", "Quyết định trong truyện");
-        section(parts, out, "doingWell", cls ? "Lớp làm tốt" : "Bé làm tốt");
-        section(parts, out, "needsPractice", cls ? "Cần ôn lại" : "Cần luyện thêm");
-        section(parts, out, "tips", cls ? "Gợi ý cho tiết học" : "Gợi ý cho gia đình");
-        ReportPackage.Pkg pkg = ReportPackage.read(pkgText);
-        String few = pkg == null || pkg.result() == null || pkg.result().concepts() == null
-                || pkg.result().noData() == null ? null : ReportPackage.noDataLine(pkg.result());
-        if (few != null) {
-            parts.add(few);
-        }
-        return String.join("\n\n", parts);
+        return true;
     }
 
-    private static void section(List<String> parts, JsonNode out, String key, String title) {
-        List<String> lines = new ArrayList<>();
-        out.path(key).forEach(it -> lines.add("- " + it.path("text").asText().trim()));
-        if (!lines.isEmpty()) {
-            parts.add(title + "\n" + String.join("\n", lines));
-        }
+    private static boolean inStory(List<String> tokens, int from, int to, String story) {
+        return from >= 0 && to <= tokens.size()
+                && tokens.subList(from, to).stream().allMatch(t -> Character.isLetterOrDigit(t.codePointAt(0)))
+                && story.contains(" " + String.join(" ", tokens.subList(from, to)) + " ");
     }
 
-    private static List<String> texts(JsonNode out, List<String> sections) {
-        List<String> t = new ArrayList<>();
-        for (String s : sections) {
-            JsonNode n = out.path(s);
-            if (n.isTextual()) {
-                t.add(n.asText());
-            }
-            n.forEach(it -> t.add(it.path("text").asText("")));
+    private static String source(Set<Integer> cited, Map<Integer, JsonNode> cards) {
+        List<String> out = new ArrayList<>();
+        for (Integer step : cited) {
+            JsonNode c = cards.get(step);
+            out.add(c.path("day").asText());
+            for (String field : List.of("when", "did", "extent")) out.add(c.hasNonNull(field) ? c.path(field).asText() : "");
+            c.path("story").forEach(s -> out.add(s.asText()));
+            c.path("after").forEach(s -> out.add(s.asText()));
+            int before = c.path("coinsBefore").asInt();
+            int after = c.path("coinsAfter").asInt();
+            Stream.of(before, after, Math.abs(after - before)).map(String::valueOf).forEach(out::add);
         }
-        return t;
+        return String.join(" | ", out);
     }
 
-    /** Mọi con số trong gói, đã chuẩn hoá (gói nguyên văn: số JSON, số trong chữ phương án / mục tiêu, mã như D01.02). */
-    static Set<String> numbers(String text) {
-        Set<String> out = new HashSet<>();
-        Matcher m = NUMBER.matcher(text == null ? "" : text);
-        while (m.find()) {
-            out.add(norm(m.group()));
-            for (String part : m.group().split("[.,]")) {
-                out.add(norm(part));   // "1.02" trong gói cũng cho phép 1 và 2 đứng riêng
-            }
+    /** Null khi không phải mảng số nguyên. */
+    private static Set<Integer> steps(JsonNode array) {
+        if (!array.isArray()) return null;
+        Set<Integer> out = new LinkedHashSet<>();
+        for (JsonNode n : array) {
+            if (!n.isInt()) return null;
+            out.add(n.asInt());
         }
         return out;
     }
 
-    /** 1.800.000 / 1,800,000 → 1800000; 0,5 → 0.5; bỏ số 0 đứng đầu phần nguyên (01 → 1). */
-    static String norm(String t) {
-        String s = THOUSANDS.matcher(t).matches() ? t.replaceAll("[.,]", "") : t.replace(',', '.');
-        int dot = s.indexOf('.');
-        String head = dot < 0 ? s : s.substring(0, dot);
-        head = head.replaceFirst("^0+(?=\\d)", "");
-        return dot < 0 ? head : head + s.substring(dot);
+    private static boolean has(String text, String word) {
+        return WORDS.computeIfAbsent(word, w -> pattern("(?<!\\p{L})" + Pattern.quote(w) + "(?!\\p{L})")).matcher(text).find();
     }
 
-    private static String firstWord(String text, List<String> words) {
-        for (String w : words) {
-            Pattern p = Pattern.compile("(?<!\\p{L})" + Pattern.quote(w) + "(?!\\p{L})",
-                    Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
-            if (p.matcher(text).find()) {
-                return w;
-            }
-        }
-        return null;
+    private static List<String> all(Pattern p, String text) {
+        return p.matcher(text).results().map(java.util.regex.MatchResult::group).toList();
+    }
+
+    private static Pattern pattern(String regex) {
+        return Pattern.compile(regex, Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     }
 
     private static String nfc(String s) {
-        return Normalizer.normalize(s == null ? "" : s, Normalizer.Form.NFC);
+        return Normalizer.normalize(s, Normalizer.Form.NFC);
     }
 
-    private static JsonNode read(String s) {
+    private static JsonNode read(String json) {
         try {
-            return s == null ? null : JSON.readTree(s);
-        } catch (Exception e) {
-            return null;
+            return JSON.readTree(json);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException(e);
         }
     }
 }

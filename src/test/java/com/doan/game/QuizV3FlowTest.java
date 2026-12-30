@@ -468,9 +468,9 @@ class QuizV3FlowTest {
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value(8012));
     }
 
-    /** Lượt quá giờ được chốt ở báo cáo slot / nhóm và danh sách đề của giáo viên — không cần ai mở /results. */
+    /** Lượt quá giờ được chốt khi giáo viên mở kết quả đề; danh sách đề thấy ngay. */
     @Test
-    void expiredAttemptFinalisedOnReportAndListPaths() throws Exception {
+    void expiredAttemptFinalisedOnResultsAndListPaths() throws Exception {
         ensureRelease();
         Account teacher = adult("v3baocao", PlanKind.TEACHER);
         LearnerGroup room = classGroup(teacher);
@@ -486,20 +486,16 @@ class QuizV3FlowTest {
         saveAnswer(a, attemptA, 0, 0, null).andExpect(status().isOk());
 
         CLOCK.set(START.plusSeconds(91));   // quá deadline (60 giây) + 30 giây
-        mvc.perform(get("/api/slots/" + a.getId() + "/report").with(as(teacher)))
+        mvc.perform(get("/api/quizzes/" + quizId + "/results").with(as(teacher)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.result.quizzes.submitted").value(1))
-                .andExpect(jsonPath("$.result.quizzes.results[0].score").value(1));
+                .andExpect(jsonPath("$.result.summary.submitted").value(2));
         QuizAttempt closedA = attemptRepo.findById(attemptA).orElseThrow();
         assertThat(closedA.isAutoSubmitted()).isTrue();
         assertThat(closedA.getSubmittedAt()).isEqualTo(START.plusSeconds(60));
-        // Báo cáo slot chốt cả nhóm → B cũng đã chốt; danh sách đề thấy 2 bài.
+        // Mở kết quả chốt cả nhóm → B cũng đã chốt; danh sách đề thấy 2 bài.
         assertThat(attemptRepo.findById(attemptB).orElseThrow().isAutoSubmitted()).isTrue();
         JsonNode quizzes = result(mvc.perform(get("/api/quizzes?groupId=" + room.getId()).with(as(teacher))));
         assertThat(quizzes.get(0).path("submittedCount").asInt()).isEqualTo(2);
-        mvc.perform(get("/api/groups/" + room.getId() + "/report").with(as(teacher)))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.result.summary.quizSubmitted").value(2));
     }
 
     /** Danh sách đề của giáo viên tự chốt lượt quá giờ khi chưa có đường nào khác chạm tới. */
@@ -691,11 +687,6 @@ class QuizV3FlowTest {
         mvc.perform(get("/api/learner/dashboard").with(as(kid)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.result.quizzes.completed.length()").value(1));
-        mvc.perform(get("/api/slots/" + kid.getId() + "/report").with(as(parent)))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.result.quizzes.assigned").value(1))
-                .andExpect(jsonPath("$.result.quizzes.submitted").value(1))
-                .andExpect(jsonPath("$.result.quizzes.results[0].quizId").value(postTestId));
         // Phụ huynh xem từng câu của bé như giáo viên.
         mvc.perform(get("/api/quizzes/" + postTestId + "/results/" + kid.getId()).with(as(parent)))
                 .andExpect(status().isOk())

@@ -28,7 +28,7 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * Tầng 1–2 của hàng chờ AI cho REPORT_SUMMARY (đợt D; khung báo cáo AI 13.3, 13.4; spec kho ảnh + giọng 4.7b).
+ * Tầng 1–2 của hàng chờ AI cho lời báo cáo (đợt D; khung báo cáo AI 13.3, 13.4; spec kho ảnh + giọng 4.7b).
  *
  * Khoá: đang bật, không nghỉ, chưa chạm rpmLimit (60 s) / rpdLimit (ngày Gemini, theo project); Gemini trước (tầng 1) rồi
  * OpenRouter (tầng 2), trong mỗi nhà cung cấp priority nhỏ trước. Khoá DEMO_RESERVE chỉ dùng khi app.ai.demo-mode=true (khi đó
@@ -39,7 +39,7 @@ import java.util.UUID;
  * Pacific; 401 / 403 / 400 khoá sai / FAILED_PRECONDITION / OpenRouter 402 → TẮT khoá + log AI-ALERT; 400 INVALID_ARGUMENT → lỗi
  * của BE, dừng việc, khoá giữ nguyên; 5xx / timeout → không phạt khoá, bỏ qua các khoá còn lại cùng nhà cung cấp; SAFETY →
  * FAILED ngay (bản theo luật). Đầu ra bị BE loại → thử lại một lần ở khoá kế (hoặc cùng khoá nếu chỉ còn nó); loại lần hai →
- * FAILED. TODO tầng 3–4 (phiếu Discord cho OC / Claude, POST /api/studio/ai/jobs/{id}/result): thay FAILED bằng WAITING_AGENT.
+ * FAILED. Bài đã bị loại trong lô thì lần gửi lẻ chính là lần viết lại duy nhất đó. TODO tầng 3–4 (phiếu Discord cho OC / Claude, POST /api/studio/ai/jobs/{id}/result): thay FAILED bằng WAITING_AGENT.
  */
 @Slf4j
 @Component
@@ -83,20 +83,19 @@ public class ReportAiWriter implements AiJobWriter {
 
     @Override
     public Output write(AiJob job, Progress progress) {
-        if (!AiJobQueue.REPORT_SUMMARY.equals(job.getKind())) {
+        if (!AiJobQueue.LANES.contains(job.getKind())) {
             throw new AiCallException("chưa có tầng AI cho loại việc " + job.getKind(), false, "UNSUPPORTED_KIND", true);
         }
         JsonNode pkg = readPackage(job.getInput());
         int attempt = (job.getAttempts() == null ? 0 : job.getAttempts()) + 1;
         // Việc lẻ của ngăn gom lô: lần đầu = hết giờ chờ mà lô chỉ có nó; đã lỗi trước đó = gửi lẻ.
         String reason = job.getLane() == null ? null : attempt > 1 ? AiJobQueue.SEND_SINGLE : AiJobQueue.SEND_TIMEOUT;
-        Hit h = call(ReportAiOutput.systemPrompt(pkg), job.getInput(), ReportAiOutput.responseSchema(),
-                text -> ReportAiOutput.check(job.getInput(), ReportAiOutput.repair(job.getInput(), text)),
+        Hit h = call(ReportAiOutput.systemPrompt(pkg), job.getInput(), ReportAiOutput.responseSchema(pkg),
+                text -> rejection(ReportAiOutput.check(pkg, text)),
+                AiCallClassifier.REJECTED_OUTPUT.equals(job.getLastErrorCode()),
                 new LogCtx(job.getId(), job.getKind(), attempt, job.getBatchId(), job.getBatchId() == null ? null : 1,
                         reason), progress);
-        String fixed = ReportAiOutput.repair(job.getInput(), h.text());
-        return new Output(ReportAiOutput.compose(job.getInput(), fixed), tier(h.key()), h.key().getProvider().name(),
-                h.key().getAlias(), h.model(), ReportAiOutput.PROMPT_VERSION, fixed);
+        return output(ReportAiOutput.check(pkg, h.text()), h);
     }
 
     /**
@@ -124,8 +123,8 @@ public class ReportAiWriter implements AiJobWriter {
         AiJob head = jobs.get(0);
         Hit h;
         try {
-            h = call(ReportAiOutput.batchSystemPrompt(first), user.toString(), ReportAiOutput.batchResponseSchema(),
-                    text -> items(text) == null ? "SHAPE: không có items" : null,
+            h = call(ReportAiOutput.batchSystemPrompt(first), user.toString(), ReportAiOutput.batchResponseSchema(first),
+                    text -> reports(text) == null ? "SHAPE: không có reports" : null, false,
                     new LogCtx(null, head.getKind(), 1, head.getBatchId(), jobs.size(),
                             progress.sendReason()),
                     progress);
@@ -140,7 +139,7 @@ public class ReportAiWriter implements AiJobWriter {
             ids.forEach(id -> errors.put(id, new AiCallException(e.toString(), false, "AI_ERROR", false)));
             return new BatchResult(ok, errors, List.of());
         }
-        java.util.Map<String, JsonNode> byId = items(h.text());
+        java.util.Map<String, JsonNode> byId = reports(h.text());
         for (int i = 0; i < jobs.size(); i++) {
             AiJob job = jobs.get(i);
             JsonNode item = byId.get(String.valueOf(i + 1));
@@ -150,16 +149,13 @@ public class ReportAiWriter implements AiJobWriter {
                 continue;
             }
             try {
-                com.fasterxml.jackson.databind.node.ObjectNode one = item.deepCopy();
-                one.remove("id");
-                String raw = ReportAiOutput.repair(job.getInput(), one.toString());
-                String rule = ReportAiOutput.check(job.getInput(), raw);
+                ReportAiOutput.Checked checked = ReportAiOutput.check(readPackage(job.getInput()), item.toString());
+                String rule = rejection(checked);
                 if (rule != null) {
                     errors.put(job.getId(), new AiCallException(rule, false, AiCallClassifier.REJECTED_OUTPUT, false));
                     continue;
                 }
-                ok.put(job.getId(), new Output(ReportAiOutput.compose(job.getInput(), raw), tier(h.key()),
-                        h.key().getProvider().name(), h.key().getAlias(), h.model(), ReportAiOutput.PROMPT_VERSION, raw));
+                ok.put(job.getId(), output(checked, h));
             } catch (RuntimeException e) {
                 errors.put(job.getId(), new AiCallException(e.toString(), false, "AI_ERROR", false));
             }
@@ -167,15 +163,25 @@ public class ReportAiWriter implements AiJobWriter {
         return new BatchResult(ok, errors, List.of());
     }
 
-    /** items của đầu ra lô theo id; đầu ra không đúng hình → null. */
-    private static java.util.Map<String, JsonNode> items(String text) {
+    /** Lý do phải viết lại cả bài; null là nhận (mục lẻ hỏng đã được bỏ ra). */
+    private static String rejection(ReportAiOutput.Checked checked) {
+        return checked.words() == null ? checked.errors().get(0) : null;
+    }
+
+    private static Output output(ReportAiOutput.Checked checked, Hit h) {
+        return new Output(checked.words().toString(), tier(h.key()), h.key().getProvider().name(), h.key().getAlias(), h.model(),
+                ReportAiOutput.PROMPT_VERSION);
+    }
+
+    /** reports của đầu ra lô theo id; đầu ra không đúng hình → null. */
+    private static java.util.Map<String, JsonNode> reports(String text) {
         try {
             JsonNode out = text == null ? null : JSON.readTree(text);
-            if (out == null || !out.path("items").isArray() || out.path("items").isEmpty()) {
+            if (out == null || !out.path("reports").isArray() || out.path("reports").isEmpty()) {
                 return null;
             }
             java.util.Map<String, JsonNode> byId = new java.util.HashMap<>();
-            out.path("items").forEach(it -> {
+            out.path("reports").forEach(it -> {
                 // id có thể là chuỗi hoặc số (tầng OpenRouter không ép schema).
                 if (it.isObject() && (it.path("id").isTextual() || it.path("id").isNumber())) {
                     byId.putIfAbsent(it.path("id").asText(), it);
@@ -193,10 +199,10 @@ public class ReportAiWriter implements AiJobWriter {
 
     /**
      * Xoay khoá + model dự phòng + xử lý từng loại lỗi (chú thích lớp). accept(text) trả luật bị vi phạm hoặc null khi nhận;
-     * bị từ chối → thử lại một lần ở khoá kế. Trả lần gọi được nhận; hết cách → ném AiCallException như trước.
+     * bị từ chối → thử lại một lần ở khoá kế; {@code rejectedBefore} là lần trước đã bị từ chối nên không thử nữa. Trả lần gọi được nhận; hết cách → ném AiCallException như trước.
      */
     private Hit call(String system, String user, JsonNode schema, java.util.function.UnaryOperator<String> accept,
-                     LogCtx ctx, Progress progress) {
+                     boolean rejectedBefore, LogCtx ctx, Progress progress) {
         List<AiKey> candidates = usableKeys();
         if (candidates.isEmpty()) {
             boolean cooling = keyRepo.findAll().stream().anyMatch(AiKey::isEnabled);
@@ -210,7 +216,7 @@ public class ReportAiWriter implements AiJobWriter {
         boolean quotaOnly = true;
         String lastCode = null;
         String lastText = null;
-        boolean rejectedOnce = false;
+        boolean rejectedOnce = rejectedBefore;
         AiProviderKind skipProvider = null;
         Set<UUID> cooled = new HashSet<>();   // khoá vừa cho nghỉ trong lượt này (hết lượt ngày → cả project)
         for (int i = 0; i < candidates.size(); i++) {

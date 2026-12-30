@@ -19,7 +19,6 @@ import com.doan.game.repository.AccountRoleRepository;
 import com.doan.game.repository.LearnerGroupRepository;
 import com.doan.game.repository.LearnerSlotRepository;
 import com.doan.game.service.EntitlementService;
-import com.doan.game.service.ReportService;
 import com.doan.game.service.SlotQuota;
 import com.doan.game.service.SlotQuotaService;
 import lombok.RequiredArgsConstructor;
@@ -56,7 +55,6 @@ public class GroupServiceImpl implements GroupService {
     private final AccountRoleRepository accountRoleRepo;
     private final EntitlementService entitlementService;
     private final SlotQuotaService quotaService;
-    private final ReportService reportService;
     private final Clock clock;
     private final org.springframework.context.ApplicationEventPublisher events;
 
@@ -239,10 +237,9 @@ public class GroupServiceImpl implements GroupService {
         group.setClosedAt(now);
         group.setOpenContext(null);
         groupRepo.save(group);
-        reportService.freezeOnClose(groupId);
         slotRepo.archiveActiveSlots(groupId, now, SlotStatus.ACTIVE, SlotStatus.ARCHIVED);
-        // 25/11: sau commit, chương có em nộp thêm sau nhận xét gần nhất → một bản nhận xét chốt (ClassReportService).
-        events.publishEvent(new ClassReportService.ClassClosedEvent(groupId));
+        // Sau commit: có em xong thêm từ nhận xét gần nhất thì viết một bản chốt.
+        events.publishEvent(new ReportStore.ClassClosedEvent(groupId));
     }
 
     /**

@@ -5,10 +5,7 @@ import com.doan.game.DTO.response.PageResponse;
 import com.doan.game.entity.AiJob;
 import com.doan.game.exception.AppException;
 import com.doan.game.exception.ErrorCode;
-import com.doan.game.entity.DailySummary;
-import com.doan.game.enums.SummarySource;
 import com.doan.game.repository.AiJobRepository;
-import com.doan.game.repository.DailySummaryRepository;
 import com.doan.game.service.AiJobWriter;
 import com.doan.game.service.AiTextClient;
 import lombok.extern.slf4j.Slf4j;
@@ -40,17 +37,18 @@ import java.util.UUID;
  *   khoá nhiều khả năng cùng bị chặn) — việc còn lại trong lô cũng hẹn cùng giờ.
  * - lỗi thường (5xx, timeout, đầu ra bị loại): attempts + 1, lùi 30 s / 2 phút / 10 phút; lỗi lần thứ 4 (quá 3 lần thử lại)
  *   thì FAILED. Đợt D: thay FAILED bằng leo tầng 3–4 (WAITING_AGENT, phiếu Discord).
- * - xong: DONE + chép bài sang mọi DailySummary trỏ tới việc (source LLM).
- * - {@code app.report.ai-enabled=false} (mặc định PR này) hoặc chưa có writer: FAILED ngay, mã AI_DISABLED — bài giữ bản theo
- *   luật, báo cáo hiện FALLBACK sau tối đa một chu kỳ.
+ * - xong: DONE + ghi lời sang báo cáo đang chờ việc này ({@link ReportStore#finish}).
+ * - {@code app.report.ai-enabled=false} (mặc định PR này) hoặc chưa có writer: FAILED ngay, mã AI_DISABLED — báo cáo dùng
+ *   lời theo luật sau tối đa một chu kỳ.
  * - lỗi "fatal" (SAFETY, đầu ra bị loại lần hai, không còn khoá nào bật): FAILED ngay với mã của lỗi (đợt D).
  * Lỗi gần nhất ghi lastErrorCode / lastErrorText trên việc; sổ từng lần gọi HTTP ở AiCallLog (ReportAiWriter, đợt D).
  *
  * Gom lô (Hưng chốt 25/11, spec báo cáo lớp mục 4): việc có ngăn (lane) và chưa lỗi lần nào đi theo LÔ — mỗi ngăn gửi khi đủ
- * {@code max-size} (10) việc HOẶC việc cũ nhất đã chờ đủ T (bài của em 15 phút, nhận xét lớp 30 phút, chế độ demo 1 phút);
+ * cỡ lô (báo cáo một em {@code learner-size} 4 bài vì gói nặng, nhận xét lớp {@code max-size} 10) HOẶC việc cũ nhất đã chờ đủ T
+ * (báo cáo một em 15 phút, nhận xét lớp 30 phút, chế độ demo 1 phút);
  * một lô = một lần gọi (AiJobWriter.writeBatch), kiểm từng bài. Việc đã lỗi (attempts > 0) hoặc không có ngăn (việc cũ) gửi
- * LẺ như trước. Việc chờ quá 6 giờ (kể cả do hết lượt) → FAILED mã EXPIRED (bản theo luật), không kẹt "đang chuẩn bị" mãi.
- * Nhận xét cả lớp xong / hỏng → báo giáo viên (thông báo REPORT_READY, D2).
+ * LẺ như trước. Việc chờ quá 24 giờ (kể cả do hết lượt) → FAILED mã EXPIRED (lời theo luật), không kẹt "đang chuẩn bị" mãi.
+ * Việc nào kết thúc, xong hay hỏng, thì báo cáo của nó sang READY và chuông reo một lần.
  */
 @Slf4j
 @Component
@@ -62,17 +60,15 @@ public class AiJobQueue {
     static final String WAITING_AGENT = "WAITING_AGENT";
     static final String DONE = "DONE";
     static final String FAILED = "FAILED";
-    static final String REPORT_SUMMARY = "REPORT_SUMMARY";
-
-    static final String LANE_PARENT_CHAPTER = "PARENT_CHAPTER";
-    static final String LANE_PARENT_FINAL = "PARENT_FINAL";
-    static final String LANE_CLASS = ClassReportService.LANE;
-    static final List<String> LANES = List.of(LANE_PARENT_CHAPTER, LANE_PARENT_FINAL, LANE_CLASS);
+    /** Loại việc, cũng là tên ngăn gom lô. */
+    static final String LEARNER_REPORT = "LEARNER_REPORT";
+    static final String CLASS_REPORT = "CLASS_REPORT";
+    static final List<String> LANES = List.of(LEARNER_REPORT, CLASS_REPORT);
     /** Lý do gửi (AiCallLog.sendReason): đủ lô / hết giờ chờ / gửi lẻ sau lỗi. */
     static final String SEND_FULL = "FULL";
     static final String SEND_TIMEOUT = "TIMEOUT";
     static final String SEND_SINGLE = "SINGLE";
-    static final Duration EXPIRE_AFTER = Duration.ofHours(6);
+    static final Duration EXPIRE_AFTER = Duration.ofHours(24);
 
     /** Lùi sau lỗi thường thứ 1, 2, 3; lỗi thứ 4 thì FAILED. */
     static final List<Duration> BACKOFF = List.of(Duration.ofSeconds(30), Duration.ofMinutes(2), Duration.ofMinutes(10));
@@ -81,7 +77,7 @@ public class AiJobQueue {
     static final Duration STALE_AFTER = Duration.ofMinutes(5);
 
     private final AiJobRepository jobRepo;
-    private final DailySummaryRepository summaryRepo;
+    private final ReportStore reports;
     private final ObjectProvider<AiJobWriter> writers;
     private final TransactionTemplate tx;
     private final Clock clock;
@@ -89,28 +85,28 @@ public class AiJobQueue {
     private final boolean aiEnabled;
     private final int batchSize;
     private final int maxBatch;
+    private final int learnerBatch;
     private final Duration waitParent;
     private final Duration waitClass;
-    private final ObjectProvider<com.doan.game.service.NotificationService> notifications;
     private final com.doan.game.repository.AiCallLogRepository callLogs;
     /** Ngăn xét đầu tiên ở lượt kế (xoay vòng). */
     private int laneStart;
     /** Số lần hết lượt liên tiếp của tiến trình này (các khoá dùng chung quota) — xong một việc thì về 0. */
     private int quotaStreak;
 
-    public AiJobQueue(AiJobRepository jobRepo, DailySummaryRepository summaryRepo, ObjectProvider<AiJobWriter> writers,
+    public AiJobQueue(AiJobRepository jobRepo, ReportStore reports, ObjectProvider<AiJobWriter> writers,
                       PlatformTransactionManager txManager, Clock clock,
                       @Value("${app.report.queue.enabled:true}") boolean queueEnabled,
                       @Value("${app.report.ai-enabled:false}") boolean aiEnabled,
                       @Value("${app.report.queue.batch-size:5}") int batchSize,
                       @Value("${app.report.batch.max-size:10}") int maxBatch,
+                      @Value("${app.report.batch.learner-size:4}") int learnerBatch,
                       @Value("${app.report.batch.wait-parent-seconds:900}") long waitParentSeconds,
                       @Value("${app.report.batch.wait-class-seconds:1800}") long waitClassSeconds,
                       @Value("${app.ai.demo-mode:false}") boolean demoMode,
-                      ObjectProvider<com.doan.game.service.NotificationService> notifications,
                       com.doan.game.repository.AiCallLogRepository callLogs) {
         this.jobRepo = jobRepo;
-        this.summaryRepo = summaryRepo;
+        this.reports = reports;
         this.writers = writers;
         this.tx = new TransactionTemplate(txManager);
         this.tx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -119,10 +115,10 @@ public class AiJobQueue {
         this.aiEnabled = aiEnabled;
         this.batchSize = batchSize;
         this.maxBatch = Math.max(1, maxBatch);
+        this.learnerBatch = Math.max(1, learnerBatch);
         // Chế độ demo: chờ tối đa 1 phút để buổi demo thấy bài ngay.
         this.waitParent = demoMode ? Duration.ofMinutes(1) : Duration.ofSeconds(Math.max(0, waitParentSeconds));
         this.waitClass = demoMode ? Duration.ofMinutes(1) : Duration.ofSeconds(Math.max(0, waitClassSeconds));
-        this.notifications = notifications;
         this.callLogs = callLogs;
     }
 
@@ -207,7 +203,7 @@ public class AiJobQueue {
             }
         });
         } catch (RuntimeException e) {
-            // Như đường lẻ: tính lần thử, lần sau gửi lẻ — không để cả lô đứng RUNNING rồi quay vòng tới 6 giờ.
+            // Như đường lẻ: tính lần thử, lần sau gửi lẻ — không để cả lô đứng RUNNING rồi quay vòng tới 24 giờ.
             log.warn("lo AI loi: {}", e.toString());
             c.ids().forEach(id -> safely(id, () -> retryOrFail(id, "AI_ERROR", e.toString())));
             return;
@@ -242,7 +238,7 @@ public class AiJobQueue {
     }
 
     private Duration waitOf(String lane) {
-        return LANE_CLASS.equals(lane) ? waitClass : waitParent;
+        return CLASS_REPORT.equals(lane) ? waitClass : waitParent;
     }
 
     /** noWait: AI tắt → lấy ngay, không chờ đủ lô / T (bài về bản theo luật trong một lượt như trước). */
@@ -265,11 +261,12 @@ public class AiJobQueue {
         laneStart = (laneStart + 1) % LANES.size();   // xoay ngăn đầu tiên mỗi lượt: một ngăn đông không bỏ đói ngăn khác
         for (int k = 0; k < LANES.size(); k++) {
             String lane = LANES.get((start + k) % LANES.size());
-            List<AiJob> due = jobRepo.lockDueLane(now, lane, PageRequest.of(0, maxBatch));
+            int size = CLASS_REPORT.equals(lane) ? maxBatch : learnerBatch;
+            List<AiJob> due = jobRepo.lockDueLane(now, lane, PageRequest.of(0, size));
             if (due.isEmpty()) {
                 continue;
             }
-            boolean full = due.size() >= maxBatch;
+            boolean full = due.size() >= size;
             boolean waited = noWait || !due.get(0).getCreatedAt().isAfter(now.minus(waitOf(lane)));
             if (full || waited) {
                 UUID batchId = UUID.randomUUID();
@@ -291,7 +288,7 @@ public class AiJobQueue {
         job.setBatchId(batchId);
     }
 
-    /** Việc chờ quá 6 giờ → FAILED (EXPIRED): bài giữ bản theo luật. */
+    /** Việc chờ quá 24 giờ → FAILED (EXPIRED): báo cáo dùng lời theo luật. */
     private void expire(Instant now) {
         for (AiJob job : jobRepo.findExpired(now.minus(EXPIRE_AFTER))) {
             job.setStatus(FAILED);
@@ -300,42 +297,21 @@ public class AiJobQueue {
             job.setLockedAt(null);
             job.setDoneAt(now);
             job.setNextAttemptAt(null);
-            notifyClass(job.getId());
-        }
-    }
-
-    /** D2: nhận xét cả lớp vừa xong / hỏng → báo giáo viên (dòng gộp REPORT_READY của lớp + chương). */
-    private void notifyClass(UUID jobId) {
-        com.doan.game.service.NotificationService n = notifications.getIfAvailable();
-        if (n == null) {
-            return;
-        }
-        for (DailySummary s : summaryRepo.findByAiJob_Id(jobId)) {
-            if (ReportPackage.CLASS.equals(s.getKind()) && s.getGroup() != null) {
-                n.notifyClassCommentReady(s.getGroup(), s.getChapter());
-            }
+            reports.finish(job.getId(), null);
         }
     }
 
     private void done(UUID id, AiJobWriter.Output out) {
         AiJob job = jobRepo.findById(id).orElseThrow();
         job.setStatus(DONE);
-        job.setOutput(out.raw());   // đầu ra thô (JSON theo mục); bài hiện cho người lớn nằm ở DailySummary.summary
+        job.setOutput(out.text());   // lời đã kiểm (JSON), cùng nội dung với cột words của báo cáo
         job.setTier(out.tier());
         job.setProvider(out.provider());
         job.setKeyAlias(out.keyAlias());
         job.setDoneAt(Instant.now(clock));
         job.setLockedAt(null);
         job.setNextAttemptAt(null);
-        for (DailySummary s : summaryRepo.findByAiJob_Id(id)) {
-            s.setSummary(out.text());
-            s.setSource(SummarySource.LLM);
-            s.setTier(out.tier());
-            s.setProvider(out.provider());
-            s.setModel(out.model());
-            s.setPromptVersion(out.promptVersion());
-        }
-        notifyClass(id);
+        reports.finish(id, out.text());
     }
 
     /** Hết lượt: hẹn lại phần còn lại của lô, không tính lần thử. */
@@ -368,7 +344,7 @@ public class AiJobQueue {
             job.setStatus(FAILED);   // đợt D: leo tầng 3–4 (WAITING_AGENT) thay vì dừng
             job.setDoneAt(Instant.now(clock));
             job.setNextAttemptAt(null);
-            notifyClass(id);
+            reports.finish(id, null);
         } else {
             job.setStatus(WAITING_RETRY);
             job.setNextAttemptAt(Instant.now(clock).plus(BACKOFF.get(attempts - 1)));
@@ -383,7 +359,7 @@ public class AiJobQueue {
             job.setLockedAt(null);
             job.setDoneAt(Instant.now(clock));
         });
-        notifyClass(id);
+        reports.finish(id, null);
     }
 
     // ------------------------------------------------------------------ trang admin (chỉ đọc)

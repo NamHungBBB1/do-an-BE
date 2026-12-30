@@ -8,7 +8,7 @@ import java.util.Map;
  * {@code data} là phần app đọc khi người dùng bấm vào tin:
  *   notificationId — chống trùng, FCM có thể gửi lặp cùng một tin
  *   type           — CHAPTER_COMPLETED | QUIZ_SUBMITTED | REPORT_READY
- *   actionType     — OPEN_LEARNER_REPORT | OPEN_GROUP_REPORT | OPEN_QUIZ_RESULTS | OPEN_LEARNER_LIST
+ *   actionType     — OPEN_LEARNER_REPORT | OPEN_GROUP_REPORT | OPEN_QUIZ_RESULTS
  *   resourceId     — id tương ứng với actionType (slotId / groupId / quizId)
  *
  * Giá trị FCM yêu cầu là chuỗi, nên map chỉ nhận String.

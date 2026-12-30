@@ -9,19 +9,17 @@ import com.doan.game.entity.LearnerGroup;
 import com.doan.game.entity.LearnerSlot;
 import com.doan.game.entity.Notification;
 import com.doan.game.entity.Quiz;
-import com.doan.game.entity.QuizResult;
-import com.doan.game.entity.RunState;
 import com.doan.game.enums.LearningContext;
 import com.doan.game.enums.NotificationType;
 import com.doan.game.enums.SlotStatus;
 import com.doan.game.exception.AppException;
 import com.doan.game.exception.ErrorCode;
+import com.doan.game.repository.GameRunRepository;
 import com.doan.game.repository.LearnerGroupRepository;
 import com.doan.game.repository.LearnerSlotRepository;
 import com.doan.game.repository.NotificationRepository;
 import com.doan.game.repository.QuizRepository;
 import com.doan.game.repository.QuizResultRepository;
-import com.doan.game.repository.RunStateRepository;
 import com.doan.game.service.NotificationService;
 import com.doan.game.service.PushMessage;
 import com.doan.game.service.PushNotifier;
@@ -46,7 +44,7 @@ import java.util.UUID;
  *
  * Hai kiểu dòng:
  * — PHỤ HUYNH: một dòng / một sự kiện / một trẻ, gắn slotId.
- * — GIÁO VIÊN: một dòng gộp / lớp + chương hoặc đề, slotId NULL; có em nộp thêm thì UPDATE dòng cũ
+ * — GIÁO VIÊN: một dòng gộp / lớp + báo cáo hoặc đề, slotId NULL; có em nộp thêm thì UPDATE dòng cũ
  *   (đặt readAt = NULL để nổi lại là chưa đọc), không insert thêm.
  *
  * Không lưu tên trẻ và không lưu sẵn title/message: xoá slot là xoá tên thật, nên câu chữ ghép lúc
@@ -61,12 +59,11 @@ public class NotificationServiceImpl implements NotificationService {
     private static final String ACTION_LEARNER_REPORT = "OPEN_LEARNER_REPORT";
     private static final String ACTION_GROUP_REPORT = "OPEN_GROUP_REPORT";
     private static final String ACTION_QUIZ_RESULTS = "OPEN_QUIZ_RESULTS";
-    private static final String ACTION_LEARNER_LIST = "OPEN_LEARNER_LIST";
 
     private final NotificationRepository notificationRepo;
     private final LearnerSlotRepository slotRepo;
     private final LearnerGroupRepository groupRepo;
-    private final RunStateRepository runStateRepo;
+    private final GameRunRepository runRepo;
     private final QuizResultRepository quizResultRepo;
     private final QuizRepository quizRepo;
     private final PushNotifier pushNotifier;
@@ -129,26 +126,6 @@ public class NotificationServiceImpl implements NotificationService {
 
     @Override
     @Transactional
-    public void notifyChapterCompleted(LearnerSlot slot, int chapter, int attemptIndex) {
-        LearnerGroup group = slot.getGroup();
-        if (group == null || group.getOwner() == null) {
-            return;
-        }
-        if (group.getContext() == LearningContext.CLASS) {
-            // Dòng gộp của lớp: một chương một dòng, lần chơi lại của một em chỉ cập nhật dòng đó.
-            upsertTeacher(group, NotificationType.CHAPTER_COMPLETED, chapter, null,
-                    ACTION_LEARNER_LIST, group.getId(),
-                    "T:CH:" + group.getId() + ":" + chapter);
-        } else {
-            // Phụ huynh: lần chơi mới (attemptIndex mới) là một tin mới, đúng như gửi lại lô không trùng.
-            insertParent(group, slot, NotificationType.CHAPTER_COMPLETED, chapter, null,
-                    ACTION_LEARNER_REPORT, slot.getId(),
-                    "P:CH:" + slot.getId() + ":" + chapter + ":" + attemptIndex);
-        }
-    }
-
-    @Override
-    @Transactional
     public void notifyQuizSubmitted(LearnerSlot slot, Quiz quiz) {
         LearnerGroup group = quiz.getGroup() == null ? slot.getGroup() : quiz.getGroup();
         if (group == null || group.getOwner() == null) {
@@ -167,35 +144,20 @@ public class NotificationServiceImpl implements NotificationService {
 
     @Override
     @Transactional
-    public void notifyReportReady(LearnerSlot slot, Quiz postTest) {
-        LearnerGroup group = postTest.getGroup() == null ? slot.getGroup() : postTest.getGroup();
-        if (group == null || group.getOwner() == null) {
+    public void notifyLearnerReportReady(LearnerSlot slot) {
+        LearnerGroup group = slot.getGroup();
+        if (group.getContext() == LearningContext.CLASS || slot.getStatus() == SlotStatus.WIPED) {
             return;
         }
-        Integer chapter = postTest.getChapter();
-        if (group.getContext() == LearningContext.CLASS) {
-            // D2 (25/11): giáo viên không nhận mỗi lần một em nộp (lớp 40 em = chuông nhảy 40 lần một tiết) — dòng gộp chỉ
-            // cập nhật khi có nhận xét cả lớp mới (notifyClassCommentReady, gọi từ hàng chờ AI).
-            return;
-        } else {
-            insertParent(group, slot, NotificationType.REPORT_READY, chapter, postTest.getId(),
-                    ACTION_LEARNER_REPORT, slot.getId(),
-                    "P:RP:" + slot.getId() + ":" + chapter);
-        }
+        insertParent(group, slot, NotificationType.REPORT_READY, null, null, ACTION_LEARNER_REPORT, slot.getId(),
+                "P:GAME:" + slot.getId());
     }
 
     @Override
     @Transactional
-    public void notifyClassCommentReady(LearnerGroup group, Integer chapter) {
-        if (group == null || group.getOwner() == null || chapter == null) {
-            return;
-        }
-        UUID quizId = quizRepo.findByGroup_Id(group.getId()).stream()
-                .filter(q -> QuizSupport.isPostTest(q) && chapter.equals(q.getChapter()))
-                .map(Quiz::getId).findFirst().orElse(null);
-        // Dòng gộp trỏ tới báo cáo CỦA NHÓM (GET /api/groups/{id}/report); số em đếm lúc đọc theo đề hậu trắc.
-        upsertTeacher(group, NotificationType.REPORT_READY, chapter, quizId, ACTION_GROUP_REPORT, group.getId(),
-                "T:RP:" + group.getId() + ":" + chapter);
+    public void notifyClassReportReady(LearnerGroup group) {
+        upsertTeacher(group, NotificationType.REPORT_READY, null, null, ACTION_GROUP_REPORT, group.getId(),
+                "T:GAME:" + group.getId());
     }
 
     /** Dòng của phụ huynh: một sự kiện một dòng; gửi lại thì thôi. */
@@ -292,7 +254,7 @@ public class NotificationServiceImpl implements NotificationService {
         if (slot != null) {
             // Dòng của phụ huynh: nói về MỘT trẻ.
             switch (n.getType()) {
-                case CHAPTER_COMPLETED -> {
+                case CHAPTER_COMPLETED -> {   // dòng của game cũ, không còn ghi mới
                     title = who + " đã hoàn thành Chương " + n.getChapter();
                     message = who + " vừa hoàn thành chương " + n.getChapter() + " trong hành trình FinTeen.";
                 }
@@ -302,8 +264,8 @@ public class NotificationServiceImpl implements NotificationService {
                     message = "Bài làm của " + who + " đã được ghi nhận. Xem kết quả trong mục bài kiểm tra.";
                 }
                 default -> {
-                    title = "Báo cáo Chương " + n.getChapter() + " của " + who + " đã sẵn sàng";
-                    message = "Xem báo cáo học tập của " + who + " ngay.";
+                    title = "Báo cáo của " + who + " đã sẵn sàng";
+                    message = who + " đã chơi xong 14 ngày. Xem báo cáo ngay.";
                 }
             }
         } else {
@@ -315,9 +277,9 @@ public class NotificationServiceImpl implements NotificationService {
             long submitted = submittedCount(n, counts);
             String progress = submitted + "/" + total;
             switch (n.getType()) {
-                case CHAPTER_COMPLETED -> {
-                    title = "Chương " + n.getChapter() + ": " + progress + " em đã hoàn thành";
-                    message = className + " có " + progress + " em hoàn thành chương " + n.getChapter() + ".";
+                case CHAPTER_COMPLETED -> {   // dòng của game cũ, không còn ghi mới
+                    title = "Có em đã hoàn thành Chương " + n.getChapter();
+                    message = className + " có em hoàn thành chương " + n.getChapter() + ".";
                 }
                 case QUIZ_SUBMITTED -> {
                     String quiz = quizTitle(n.getQuizId());
@@ -325,8 +287,8 @@ public class NotificationServiceImpl implements NotificationService {
                     message = className + " có " + progress + " em nộp bài. Xem kết quả trong mục bài kiểm tra.";
                 }
                 default -> {
-                    title = "Chương " + n.getChapter() + ": " + progress + " em đã có báo cáo";
-                    message = className + " có " + progress + " em có báo cáo chương " + n.getChapter() + ".";
+                    title = className + " có nhận xét chung mới";
+                    message = progress + " em đã chơi xong 14 ngày. Xem báo cáo lớp.";
                 }
             }
         }
@@ -342,30 +304,20 @@ public class NotificationServiceImpl implements NotificationService {
         if (n.getGroup() == null) {
             return 0;
         }
-        String cacheKey = n.getGroup().getId() + ":" + n.getType() + ":"
-                + (n.getType() == NotificationType.CHAPTER_COMPLETED ? n.getChapter() : n.getQuizId());
+        String cacheKey = n.getGroup().getId() + ":" + n.getType() + ":" + n.getQuizId();
         Long cached = counts.get(cacheKey);
         if (cached != null) {
             return cached;
         }
-        long value;
-        if (n.getType() == NotificationType.CHAPTER_COMPLETED) {
-            int chapter = n.getChapter() == null ? 0 : n.getChapter();
-            List<RunState> states = runStateRepo.findBySlot_Group_Id(n.getGroup().getId());
-            value = states.stream()
-                    .filter(r -> r.getSlot().getStatus() != SlotStatus.WIPED)
-                    .filter(r -> ChaptersDone.parse(r.getChaptersDone()).contains(chapter))
-                    .count();
-        } else {
-            // QUIZ_SUBMITTED và REPORT_READY (hậu trắc): đếm bài đã nộp của đúng đề đó.
-            List<QuizResult> results = n.getQuizId() == null
-                    ? List.of() : quizResultRepo.findByQuiz_Id(n.getQuizId());
-            value = results.stream()
+        long value = switch (n.getType()) {
+            case CHAPTER_COMPLETED -> 0;
+            case REPORT_READY -> runRepo.countFinished(n.getGroup().getId(), SlotStatus.WIPED);
+            case QUIZ_SUBMITTED -> n.getQuizId() == null ? 0 : quizResultRepo.findByQuiz_Id(n.getQuizId()).stream()
                     .filter(r -> r.getSlot().getStatus() != SlotStatus.WIPED)
                     .map(r -> r.getSlot().getId())
                     .distinct()
                     .count();
-        }
+        };
         counts.put(cacheKey, value);
         return value;
     }

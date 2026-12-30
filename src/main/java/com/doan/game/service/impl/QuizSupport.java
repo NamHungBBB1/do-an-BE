@@ -27,7 +27,6 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
-import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Component;
 
@@ -69,7 +68,6 @@ class QuizSupport {
     private final LearnerGroupRepository groupRepo;
     private final ObjectMapper objectMapper;
     private final Clock clock;
-    private final ApplicationEventPublisher events;
     private final com.doan.game.service.NotificationService notificationService;
 
     // ------------------------------------------------------------------ học sinh
@@ -234,10 +232,7 @@ class QuizSupport {
         }
         quizAnswerRepo.saveAll(answers);
         if (isPostTest(quiz)) {
-            // 24/11: nộp hậu trắc = báo cáo chương của trẻ đã sẵn sàng (gộp POST_TEST_SUBMITTED).
-            notificationService.notifyReportReady(slot, quiz);
-            // 19/11 (khung báo cáo AI 13.3): chương thành COMPLETE → bài viết cho người lớn, sau khi commit.
-            events.publishEvent(new ReportSummaryService.ProgressEvent(slot.getId()));
+            return result;   // báo cáo nay theo lượt chơi 14 ngày, nộp hậu trắc không báo gì
         } else {
             // 24/11: nộp đề giáo viên giao → phụ huynh nhận tin của trẻ, giáo viên nhận dòng gộp của lớp.
             notificationService.notifyQuizSubmitted(slot, quiz);

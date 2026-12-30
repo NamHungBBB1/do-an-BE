@@ -8,7 +8,7 @@ import java.util.UUID;
 /**
  * Mô hình người học: knowledge tracing từ mini-game và quiz, phân cụm hành vi (chỉ lớp), job tổng kết mỗi đêm gọi mô hình ngôn ngữ qua lớp AI provider; lỗi thì ghi bản theo luật (source = RULE). Chỉ gửi con số và mã slot, không gửi tên.
  *
- * Bảng phụ trách: ConceptMastery, DailySummary
+ * Bảng phụ trách: ConceptMastery
  */
 public interface LearnerModelService {
 

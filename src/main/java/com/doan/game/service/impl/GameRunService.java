@@ -31,6 +31,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -51,6 +52,7 @@ public class GameRunService {
     private final ReleaseChapterRepository releaseChapterRepo;
     private final ObjectMapper objectMapper;
     private final Clock clock;
+    private final ApplicationEventPublisher events;
     private final String assetBase;
 
     /** Bản phát hành không đổi được nên đọc một lần rồi giữ. shortcut: giữ mãi, vài bản / lần khởi động; nhiều hơn thì thêm trần. */
@@ -58,7 +60,7 @@ public class GameRunService {
 
     public GameRunService(LearnerSlotRepository slotRepo, GameRunRepository runRepo, GameChoiceRepository choiceRepo,
                           GameReleaseRepository releaseRepo, ReleaseChapterRepository releaseChapterRepo, ObjectMapper objectMapper,
-                          Clock clock, @Value("${app.assets.base-url}") String assetBase) {
+                          Clock clock, ApplicationEventPublisher events, @Value("${app.assets.base-url}") String assetBase) {
         this.slotRepo = slotRepo;
         this.runRepo = runRepo;
         this.choiceRepo = choiceRepo;
@@ -66,6 +68,7 @@ public class GameRunService {
         this.releaseChapterRepo = releaseChapterRepo;
         this.objectMapper = objectMapper;
         this.clock = clock;
+        this.events = events;
         this.assetBase = assetBase.replaceAll("/+$", "");
     }
 
@@ -120,7 +123,10 @@ public class GameRunService {
             choiceRepo.save(row);
             run.setCurrentDay(posted.snapshot().day());
             run.setLastPlayedAt(now);
-            if (posted.snapshot().finished()) run.setFinishedAt(now);
+            if (posted.snapshot().finished()) {
+                run.setFinishedAt(now);
+                events.publishEvent(new ReportStore.RunFinishedEvent(run.getId())); // báo cáo dựng sau commit, hỏng không ảnh hưởng lượt chơi
+            }
         }
         return posted.snapshot().toResponse(slot.getGoalName());
     }
@@ -138,6 +144,12 @@ public class GameRunService {
             at = posted.snapshot();
         }
         return at.toResponse(DEMO_GOAL);
+    }
+
+    /** Kết quả bộ luật của một lượt đã chơi xong. Gọi trong transaction. */
+    ReportRules.Facts reportFacts(GameRun run) {
+        Content content = content(run.getRelease());
+        return ReportRules.build(GamePlayer.replay(content, choices(run)).evidence(), content.rules(), content::recallAsk);
     }
 
     private GameRunResponse current(LearnerSlot slot, GameRun run) {

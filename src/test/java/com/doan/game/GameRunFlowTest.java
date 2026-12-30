@@ -1,141 +1,27 @@
 package com.doan.game;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
-import com.doan.game.entity.Account;
-import com.doan.game.entity.Chapter;
-import com.doan.game.entity.GameRelease;
-import com.doan.game.entity.LearnerGroup;
-import com.doan.game.entity.LearnerSlot;
 import com.doan.game.entity.ReleaseChapter;
-import com.doan.game.enums.LearningContext;
-import com.doan.game.enums.SlotStatus;
-import com.doan.game.repository.AccountRepository;
-import com.doan.game.repository.ArchiveItemRepository;
-import com.doan.game.repository.ChapterRepository;
-import com.doan.game.repository.GameChoiceRepository;
-import com.doan.game.repository.GameReleaseRepository;
-import com.doan.game.repository.GameRunRepository;
-import com.doan.game.repository.LearnerGroupRepository;
-import com.doan.game.repository.LearnerSlotRepository;
-import com.doan.game.repository.ReleaseChapterRepository;
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import java.nio.charset.StandardCharsets;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
-import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
-import org.springframework.security.core.authority.SimpleGrantedAuthority;
-import org.springframework.test.web.servlet.MockMvc;
-import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 /** Game 14 ngày qua HTTP: bắt đầu, bấm, gửi lại, hai lần bấm cùng lúc, đổi bản giữa chừng, món mục tiêu, khách chơi thử. */
 @SpringBootTest(properties = "spring.jpa.properties.hibernate.hbm2ddl.halt_on_error=true")
 @AutoConfigureMockMvc
-class GameRunFlowTest {
-
-    @Autowired MockMvc mvc;
-    @Autowired ObjectMapper json;
-    @Autowired AccountRepository accounts;
-    @Autowired LearnerGroupRepository groups;
-    @Autowired LearnerSlotRepository slots;
-    @Autowired ChapterRepository chapters;
-    @Autowired GameReleaseRepository releases;
-    @Autowired ReleaseChapterRepository releaseChapters;
-    @Autowired GameRunRepository runs;
-    @Autowired GameChoiceRepository choices;
-    @Autowired ArchiveItemRepository archive;
-
-    private final List<ReleaseChapter> myReleaseChapters = new ArrayList<>();
-    private final List<GameRelease> myReleases = new ArrayList<>();
-    private final List<Chapter> myChapters = new ArrayList<>();
-    private List<GameRelease> wasCurrent;
-    private Account owner;
-    private LearnerSlot slot;
-
-    record Reply(int status, int code, JsonNode result) {
-    }
-
-    @BeforeEach
-    void setUp() throws Exception {
-        wasCurrent = releases.findByIsCurrentTrue();
-        owner = new Account();
-        owner.setEmail("run-" + System.nanoTime() + "@test.local");
-        owner = accounts.save(owner);
-        LearnerGroup group = new LearnerGroup();
-        group.setOwner(owner);
-        group.setContext(LearningContext.FAMILY);
-        group.setName("Nhà thử");
-        group = groups.save(group);
-        slot = new LearnerSlot();
-        slot.setGroup(group);
-        slot.setDisplayName("Bé Thử");
-        slot.setStatus(SlotStatus.ACTIVE);
-        slot.setGoalName("Đôi giày đá banh");
-        slot = slots.save(slot);
-        publish(false);
-    }
-
-    /** Các lớp test dùng chung một H2 và xoá sạch bản phát hành: phải dọn hết dòng trỏ vào bản của mình. */
-    @AfterEach
-    void tearDown() {
-        runs.findBySlot_Id(slot.getId()).ifPresent(r -> {
-            choices.deleteAll(choices.findByRun_IdOrderByStep(r.getId()));
-            runs.delete(r);
-        });
-        releaseChapters.deleteAll(myReleaseChapters);
-        releases.deleteAll(myReleases);
-        chapters.deleteAll(myChapters);
-        wasCurrent.forEach(r -> r.setCurrent(true));
-        releases.saveAll(wasCurrent);
-    }
-
-    /** Phát hành bốn chương seed thẳng vào DB. raised: bản sửa, đổi chữ câu hỏi đầu tiên. */
-    private void publish(boolean raised) throws Exception {
-        List<GameRelease> old = releases.findByIsCurrentTrue();
-        old.forEach(r -> r.setCurrent(false));
-        releases.saveAll(old);
-        GameRelease release = new GameRelease();
-        release.setVersion("t" + System.nanoTime() % 1_000_000_000L);
-        release.setReleasedAt(Instant.now());
-        release.setCurrent(true);
-        release = releases.save(release);
-        myReleases.add(release);
-        JsonNode rules = json.readTree(getClass().getResourceAsStream("/game/rules.json"));
-        for (JsonNode c : json.readTree(getClass().getResourceAsStream("/game/games.json")).path("seed")) {
-            ObjectNode content = c.deepCopy();
-            content.set("rules", rules);
-            if (raised) ((ObjectNode) content.path("scenes").get(0)).put("question", "BẢN MỚI");
-            Chapter chapter = new Chapter();
-            chapter.setCode("T" + System.nanoTime() % 10_000_000L);
-            chapter.setChapterNumber(content.path("id").asText().charAt(3) - '0');
-            chapter = chapters.save(chapter);
-            myChapters.add(chapter);
-            ReleaseChapter rc = new ReleaseChapter();
-            rc.setRelease(release);
-            rc.setChapter(chapter);
-            rc.setContent(json.writeValueAsString(content));
-            myReleaseChapters.add(releaseChapters.save(rc));
-        }
-    }
+class GameRunFlowTest extends GameFlowBase {
 
     @Test
     void playsToTheLastNightAndNeverRestarts() throws Exception {
@@ -259,34 +145,5 @@ class GameRunFlowTest {
         } finally {
             pool.shutdown();
         }
-    }
-
-    private Reply pick(int step, String scene, String option) throws Exception {
-        return child(post("/api/play/choice").contentType(MediaType.APPLICATION_JSON)
-                .content("{\"step\":" + step + ",\"sceneId\":\"" + scene + "\",\"optionId\":\"" + option + "\",\"thinkMs\":4000}"));
-    }
-
-    private Reply demo(String picks) throws Exception {
-        return call(post("/api/play/demo").contentType(MediaType.APPLICATION_JSON).content("{\"choices\":" + picks + "}"));
-    }
-
-    private Reply rename(String goal) throws Exception {
-        return call(patch("/api/slots/" + slot.getId()).with(adult()).contentType(MediaType.APPLICATION_JSON)
-                .content("{\"displayName\":\"Bé Thử\",\"goalName\":\"" + goal + "\"}"));
-    }
-
-    private Reply child(MockHttpServletRequestBuilder req) throws Exception {
-        return call(req.with(jwt().jwt(j -> j.subject(slot.getId().toString())).authorities(new SimpleGrantedAuthority("TYP_SLOT"))));
-    }
-
-    private org.springframework.test.web.servlet.request.RequestPostProcessor adult() {
-        UUID id = owner.getId();
-        return jwt().jwt(j -> j.subject(id.toString())).authorities(new SimpleGrantedAuthority("TYP_ACCOUNT"));
-    }
-
-    private Reply call(MockHttpServletRequestBuilder req) throws Exception {
-        var res = mvc.perform(req).andReturn().getResponse();
-        JsonNode body = json.readTree(res.getContentAsString(StandardCharsets.UTF_8));
-        return new Reply(res.getStatus(), body.path("code").asInt(), body.path("result"));
     }
 }

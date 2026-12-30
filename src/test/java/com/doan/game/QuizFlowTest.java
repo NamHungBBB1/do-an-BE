@@ -310,10 +310,10 @@ class QuizFlowTest {
                 .andExpect(jsonPath("$.code").value(3005));
     }
 
-    // ------------------------------------------------------------------ 5. kết quả lớp + báo cáo
-    /** summary {assigned 2 (hai dòng ACTIVE), submitted 1, averageScore 1.0}; B attempted false; results/{A} có correctIndex, /{B} → 8003; khối quizzes báo cáo slot + dòng / summary nhóm. */
+    // ------------------------------------------------------------------ 5. kết quả lớp
+    /** summary {assigned 2 (hai dòng ACTIVE), submitted 1, averageScore 1.0}; B attempted false; results/{A} có correctIndex, /{B} → 8003. */
     @Test
-    void classResultsAndReports() throws Exception {
+    void classResults() throws Exception {
         releaseVersion();
         Room room = newRoom("qzketqua");
         List<String> ids = importPool(room.teacher(), 2);
@@ -357,39 +357,6 @@ class QuizFlowTest {
                         .header("Authorization", "Bearer " + room.teacher()))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value(8003));
-
-        // Báo cáo slot: hai đề publish, A nộp 1 bài, B chưa — cùng dữ liệu.
-        mvc.perform(get("/api/slots/" + a.slotId() + "/report")
-                        .header("Authorization", "Bearer " + room.teacher()))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.result.quizzes.assigned").value(2))
-                .andExpect(jsonPath("$.result.quizzes.submitted").value(1))
-                .andExpect(jsonPath("$.result.quizzes.results[0].quizId").value(quiz1))
-                .andExpect(jsonPath("$.result.quizzes.results[0].title").value("De 1"))
-                .andExpect(jsonPath("$.result.quizzes.results[0].score").value(1))
-                .andExpect(jsonPath("$.result.quizzes.results[0].totalQuestions").value(2))
-                .andExpect(jsonPath("$.result.quizzes.results[0].submittedAt").value(notNullValue()));
-        mvc.perform(get("/api/slots/" + b.slotId() + "/report")
-                        .header("Authorization", "Bearer " + room.teacher()))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.result.quizzes.assigned").value(2))
-                .andExpect(jsonPath("$.result.quizzes.submitted").value(0))
-                .andExpect(jsonPath("$.result.quizzes.results").isEmpty());
-
-        // Báo cáo nhóm: assigned = số đề publish của lớp; submitted / averageScore theo từng dòng và tổng.
-        mvc.perform(get("/api/groups/" + room.groupId() + "/report")
-                        .header("Authorization", "Bearer " + room.teacher()))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.result.summary.quizAssigned").value(2))
-                .andExpect(jsonPath("$.result.summary.quizSubmitted").value(1))
-                .andExpect(jsonPath("$.result.summary.averageScore").value(1.0))
-                .andExpect(jsonPath("$.result.rows[0].slotId").value(a.slotId()))
-                .andExpect(jsonPath("$.result.rows[0].quizAssigned").value(2))
-                .andExpect(jsonPath("$.result.rows[0].quizSubmitted").value(1))
-                .andExpect(jsonPath("$.result.rows[0].averageScore").value(1.0))
-                .andExpect(jsonPath("$.result.rows[1].slotId").value(b.slotId()))
-                .andExpect(jsonPath("$.result.rows[1].quizSubmitted").value(0))
-                .andExpect(jsonPath("$.result.rows[1].averageScore").value(nullValue()));
     }
 
     // ------------------------------------------------------------------ 6. hậu trắc + dashboard đợt 3
