@@ -5,11 +5,11 @@
 title FinTeen - System Context (C4 Level 1)
 
 Person(adult, "Parent / Teacher", "Adult customer account. Buys a 3-month plan, opens a group and its seats, reads learner reports.")
-Person(learner, "Learner", "Child (family group) or student (class). Signs in to a seat with a code + PIN, no account. A guest may play without a seat; nothing is recorded.")
+Person(learner, "Learner", "Child (family group) or student (class). Signs in to a seat with a code + PIN, no account. A guest may try the demo without a seat; nothing is recorded.")
 Person(staff, "Studio staff", "Internal roles Editor, Reviewer, Manager. Draft, review and publish game chapters.")
 Person(admin, "Administrator", "Sets plan prices, grants plans and internal roles, reconciles payments, manages AI keys.")
 
-System(finteen, "FinTeen", "Simulation-based financial literacy platform: eight story chapters with mini-games, seat-based family / class groups, adult reports, content studio with numbered immutable releases.")
+System(finteen, "FinTeen", "Simulation-based financial literacy platform: a 14-day story in four chapters, seat-based family / class groups, adult reports, content studio with numbered immutable releases.")
 
 System_Ext(payos, "PayOS", "VietQR payment gateway. Notifies paid orders by a signed webhook.")
 System_Ext(brevo, "Brevo", "SMTP relay for transactional e-mail.")
@@ -17,7 +17,7 @@ System_Ext(firebase, "Firebase Authentication", "Google sign-in. Issues the ID t
 System_Ext(gemini, "Google Gemini API", "Language model used by the Studio to suggest how chapter lines are read aloud.")
 System_Ext(pages, "Cloudflare Pages", "Earlier host of images and narration, kept read-only as a fallback.")
 
-Rel(learner, finteen, "Plays chapters and mini-games, takes class quizzes")
+Rel(learner, finteen, "Plays the 14-day story, takes class quizzes")
 Rel(adult, finteen, "Registers, buys plans, manages seats, reads reports")
 Rel(staff, finteen, "Drafts, reviews and publishes chapter releases")
 Rel(admin, finteen, "Sets prices, grants plans and roles, reconciles payments")

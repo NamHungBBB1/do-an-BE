@@ -1,5 +1,5 @@
 @startuml
-' Activity 3: play a chapter and save progress. Transcribed from Diagram/ACTIVITY/act-3-play.drawio.
+' Activity 3: play the 14-day game, one choice at a time. Replaces the chapter-batch flow of the retired 8-chapter game.
 skinparam wrapWidth 150
 |Child|
 |Game (FE)|
@@ -7,34 +7,27 @@ skinparam wrapWidth 150
 
 |Child|
 start
-:Continue the game;
-|Game (FE)|
-:Load the chapter of the current release;
-|Child|
-:Play scenes, choices and mini-games;
-|Game (FE)|
-:Give instant feedback, keep first answers;
-:Submit the chapter batch;
+:Enter the game;
 |System (BE)|
-:Chapter batch; <<object>>
-switch ()
-case ([batch invalid])
-  :Reject the batch, save nothing;
-  stop
-case ([next chapter])
-  :Recompute hidden stats from the frozen chapter;
-  :Grade mini-games from first answers;
-  :Save choices, results and progress;
-case ([chapter already saved])
-endswitch
-:Return chapters done and next chapter;
-|Game (FE)|
-if () then ([chapters left])
-  :Unlock the next chapter;
-  stop
-else ([all chapters of current\nrelease done])
+:Open the run on its release (one run per slot);
+repeat
+  :Return the story so far and the next question;
+  |Game (FE)|
+  :Play the story, show the options;
   |Child|
-  :See the run COMPLETED;
-  stop
-endif
+  :Choose an option;
+  |Game (FE)|
+  :Send the choice and wait;
+  |System (BE)|
+  if () then ([choice not valid for this step])
+    :Refuse, save nothing;
+  else ([else])
+    :Recompute coins from the frozen release;
+    :Save the choice;
+  endif
+repeat while () is ([scenes left]) not ([day 14 done])
+:Finish the run and write the report;
+|Child|
+:See the ending;
+stop
 @enduml

@@ -14,7 +14,6 @@ import com.doan.game.repository.AccountRepository;
 import com.doan.game.repository.ArchiveItemRepository;
 import com.doan.game.repository.ArchiveLogRepository;
 import com.doan.game.repository.ArchiveSettingRepository;
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -267,7 +266,7 @@ public class ArchivePolicy {
 
     /**
      * JSON chương trỏ tới tệp đang ARCHIVING / ARCHIVED / RESTORING → 409 ASSET_ARCHIVED kèm danh sách đường dẫn. Qua được thì tệp
-     * đang đếm được gỡ đồng hồ ngay (luật 1, 03/12). draft = true (lưu / gửi duyệt nháp): gỡ cả giọng mọi tổ hợp cá nhân hoá nháp sẽ
+     * đang đếm được gỡ đồng hồ ngay (luật 1, 03/12). draft = true (lưu / gửi duyệt nháp): gỡ cả giọng nháp sẽ
      * cần (không nằm trong JSON, không chặn — giọng đã cất thì câu chỉ thiếu giọng); false = đóng băng khi phát hành.
      */
     public void requireFilesUsable(String json, boolean draft, UUID actorId) {
@@ -320,7 +319,7 @@ public class ArchivePolicy {
         }
     }
 
-    /** v/<khoá>.mp3 của mọi câu nháp sẽ cần (mọi tổ hợp cá nhân hoá) — cùng danh sách AssetServiceImpl.draftVoiceRefs. */
+    /** v/<khoá>.mp3 của mọi câu nháp sẽ cần — cùng danh sách AssetServiceImpl.draftVoiceRefs. */
     private Set<String> draftVoicePaths(String json) {
         Set<String> out = new LinkedHashSet<>();
         if (json == null) {
@@ -334,7 +333,7 @@ public class ArchivePolicy {
         return out;
     }
 
-    /** Đường dẫn tệp kho trong một JSON chương: chuỗi {{ASSET_BASE}}/… và giọng biến thể đóng băng (voiceReady). */
+    /** Đường dẫn tệp kho trong một JSON chương: chuỗi {{ASSET_BASE}}/… */
     Set<String> filePaths(String json) {
         Set<String> out = new LinkedHashSet<>();
         if (json == null) {
@@ -343,24 +342,6 @@ public class ArchivePolicy {
         Matcher m = AssetServiceImpl.REF.matcher(json);
         while (m.find()) {
             out.add(m.group(1));
-        }
-        if (json.contains("\"voiceReady\"")) {
-            try {
-                out.addAll(voiceReadyPaths(objectMapper.readTree(json)));
-            } catch (IOException e) {
-                // JSON đã qua kiểm ở bước trước; hỏng ở đây thì chỉ còn các đường dẫn dạng chuỗi
-                log.warn("Không đọc được voiceReady: {}", e.getMessage());
-            }
-        }
-        return out;
-    }
-
-    /** personalization.voiceReady (khoá giọng) → v/<khoá>.mp3. */
-    static Set<String> voiceReadyPaths(JsonNode chapter) {
-        Set<String> keys = VoiceKeys.frozenReady(chapter);
-        Set<String> out = new LinkedHashSet<>();
-        if (keys != null) {
-            keys.stream().filter(k -> k.matches("[0-9a-f]{20}")).sorted().forEach(k -> out.add("v/" + k + ".mp3"));
         }
         return out;
     }

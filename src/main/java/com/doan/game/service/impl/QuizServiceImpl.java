@@ -77,17 +77,15 @@ import java.util.UUID;
  * Ruột quiz hai kiểu (quiz.md v2, Hưng chốt 16/10; v3 16/11).
  *
  * Đề giáo viên (CLASS_TEST): chọn câu kho chung (chapter null) hoặc câu của chính mình (v3), publish rồi bất biến.
- * Hậu trắc (POST_TEST): luôn có cho mọi nhóm (17/11, Hưng — bỏ cờ postTestEnabledAt). MỖI lần đọc danh sách của em, nếu em đã
- * xong chương N mà nhóm chưa có đề hậu trắc chương N và chương đó có câu → BE tự tạo (chụp
- * questionIds lúc tạo, published ngay, không hạn). 19/11 (BR-53): PlayService cũng tạo ngay khi ghi lô cuối chương — cùng
- * hàm QuizSupport.ensurePostTests; thêm chương sau vẫn tự đúng ở lần gọi kế tiếp. Từ v3 gia đình cũng có hậu trắc.
+ * Hậu trắc (POST_TEST) của game cũ không tự tạo và không mở cho em nữa (30/12, game 14 ngày; hậu trắc mới chưa chốt).
+ * Bài đã nộp vẫn đọc được.
  *
  * Máy chủ chấm, mỗi em nộp một lần (UNIQUE quiz + slot, khoá dòng slot bằng lockById như Play),
  * đáp án KHÔNG BAO GIỜ xuống trẻ: DTO học sinh không có correctIndex, sau khi nộp chỉ trả đúng /
  * sai từng câu. Câu không nộp = bỏ trống = sai (OECD/INFE, khung chấm 3.2).
  *
  * v3: đề có mode (PRACTICE / TEST) làm qua lượt làm (QuizAttemptService) — đường nộp cũ trả 8010; đề cũ mode NULL
- * và hậu trắc vẫn nộp đường cũ. Kết quả giáo viên chốt lượt quá giờ trước khi đọc.
+ * vẫn nộp đường cũ. Kết quả giáo viên chốt lượt quá giờ trước khi đọc.
  */
 @Service
 @RequiredArgsConstructor
@@ -427,10 +425,7 @@ public class QuizServiceImpl implements QuizService {
     // ------------------------------------------------------------------ học sinh
 
     /**
-     * Danh sách của em: đề giáo viên đã publish (chỉ lớp) + hậu trắc — ĐÂY LÀ CHỖ "TỰ MỞ": với mỗi chương
-     * em đã xong mà nhóm chưa có đề hậu trắc và chương có câu thì tạo ngay lúc đọc. Em chỉ thấy
-     * hậu trắc chương mình đã xong (dù đề tồn tại vì bạn xong trước); nhóm tắt cờ thì hậu trắc
-     * biến khỏi pending, bài đã nộp vẫn trong completed. Gia đình (v3) chỉ có hậu trắc.
+     * Danh sách của em: đề giáo viên đã publish chưa làm (chỉ lớp) + mọi bài đã nộp.
      */
     @Override
     public LearnerQuizListResponse listForLearner(UUID slotId) {
@@ -445,8 +440,6 @@ public class QuizServiceImpl implements QuizService {
         LearnerSlot slot = support.requireLearnerSlot(slotId);
         LearnerGroup group = slot.getGroup();
         boolean isClass = group.getContext() == LearningContext.CLASS;
-        List<Integer> done = support.chaptersDone(slotId);
-        support.ensurePostTests(group, done);   // 17/11 (Hưng): hậu trắc luôn có cho mọi nhóm, không còn bật / tắt
         List<QuizResult> myResults = quizResultRepo.findBySlot_IdOrderBySubmittedAtDesc(slotId);
         Set<UUID> myResultQuizIds = new HashSet<>();
         for (QuizResult result : myResults) {
@@ -463,14 +456,8 @@ public class QuizServiceImpl implements QuizService {
             if (quiz.getPublishedAt() == null || myResultQuizIds.contains(quiz.getId())) {
                 continue;
             }
-            if (QuizSupport.isPostTest(quiz)) {
-                // Hậu trắc: em đã xong đúng chương đó (17/11: luôn bật, bỏ cờ nhóm).
-                if (quiz.getChapter() == null
-                        || !done.contains(quiz.getChapter())) {
-                    continue;
-                }
-            } else if (!isClass) {
-                continue;   // gia đình không có đề giáo viên
+            if (!isClass || QuizSupport.isPostTest(quiz)) {
+                continue;
             }
             boolean overdue = quiz.getDueAt() != null && quiz.getDueAt().isBefore(now);
             pending.add(new LearnerQuizPendingResponse(quiz.getId(), QuizMapper.kindName(quiz),
@@ -534,9 +521,7 @@ public class QuizServiceImpl implements QuizService {
     public SubmitQuizResponse submitQuiz(UUID slotId, UUID quizId, SubmitQuizRequest req) {
         LearnerSlot slot = support.lockLearnerSlot(slotId);
         Quiz quiz = support.requireLearnerQuiz(slot, quizId);
-        if (quiz.getMode() != null
-                || (QuizSupport.isPostTest(quiz) && attemptRepo.existsByQuiz_IdAndSlot_Id(quizId, slotId))) {
-            // hậu trắc em đã mở lượt làm (đề đã xáo) thì đi tiếp đường đó, không nộp chỉ số gốc qua đường cũ
+        if (quiz.getMode() != null) {
             throw new AppException(ErrorCode.QUIZ_ATTEMPT_REQUIRED);
         }
         Instant now = Instant.now(clock);

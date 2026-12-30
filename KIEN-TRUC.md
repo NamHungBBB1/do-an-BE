@@ -10,6 +10,16 @@ Khuôn lấy từ `build/swp-kien-truc.drawio`, tức đúng cách nhóm đã l�
 
 ---
 
+## Game 14 ngày — cách nó chạy (30/12, thay hẳn game 8 chương)
+
+1. **Một bé một lượt.** `GameRun` (slot duy nhất) ghim vào bản phát hành lúc bắt đầu; bé đang chơi dở chơi hết bằng bản đó, không chơi lại.
+2. **Mỗi lần bấm một request.** `POST /api/play/choice {step, sceneId, optionId, thinkMs}` thêm đúng một dòng `GameChoice`. Xu, khoản treo,
+   nhánh truyện không lưu: luôn tính lại từ đầu bằng `GameEngine` / `GamePlayer` (hàm thuần) trên JSON đóng băng. FE không gửi xu.
+3. **Báo cáo** chụp một lần khi chơi xong (`LearnerReport.facts`, tính bằng `ReportRules`); `words` là lời đã kiểm (`ReportAiOutput`), trống thì
+   dùng lời theo luật. Báo cáo lớp cộng từ báo cáo từng em lúc mở; chỉ câu nhận xét chung lưu ở `ClassReport` theo mốc.
+4. **Khớp bản JS từng số.** `src/test/resources/game/*` sinh từ luật mẫu ngoài repo (`khuon-days-1`); sửa cách tính ở một bên thì phải sinh lại.
+5. **Hậu trắc chưa chốt.** Đề `POST_TEST` cũ không tạo, không mở nữa, bài đã nộp vẫn đọc được. Cột `post_test_enabled_at` chưa có chỗ bật.
+
 ## Ba tầng
 
 | Tầng | Gói | Việc của nó | Cấm làm |
@@ -18,7 +28,7 @@ Khuôn lấy từ `build/swp-kien-truc.drawio`, tức đúng cách nhóm đã l�
 | Nghiệp vụ | `service` + `service.impl` | Toàn bộ luật, giao dịch, kiểm quyền | Không đụng thẳng HTTP |
 | Dữ liệu | `repository` | Spring Data JPA | Không chứa luật |
 
-Nền là `entity` — ánh xạ 1–1 với **21 thực thể** của ERD bản 01/10 (`brainstorm-hub/public/erd-0110.json`).
+Nền là `entity` — ánh xạ 1–1 với các thực thể của ERD (`brainstorm-hub/public/erd-0110.json`).
 
 ## Vai và gói (02/10)
 
@@ -44,7 +54,7 @@ lộ một cột nội bộ ra ngoài thì về sau không rút lại được.
 `mapper` — viết tay, phương thức tĩnh. Không MapStruct, đúng như SWP.
 
 `enums` — `Role`, `PlanKind`, `EntitlementSource`, `LearningContext`, `SlotStatus`, `AuthProvider`,
-`TokenPurpose`, `TransactionPurpose`, `TransactionStatus`, `SummarySource`. Tên enum lấy theo **tập giá
+`TokenPurpose`, `TransactionPurpose`, `TransactionStatus`. Tên enum lấy theo **tập giá
 trị** chứ không theo tên cột (`purpose` có ở hai bảng khác nghĩa; `context` và `openContext` dùng chung).
 
 `exception` — `ErrorCode` → `AppException` → `GlobalExceptionHandler` → `ApiResponse`.
@@ -64,20 +74,17 @@ trên web, lưu bảng `Plan` (02/10). `ClockConfig` cấp một `Clock` múi gi
 |---|---|---|
 | `AuthService` | Account, Credential, VerificationToken | Đăng ký, xác minh email, đăng nhập, gộp cách đăng nhập, quên / đặt lại mật khẩu |
 | `EntitlementService` | Entitlement | Gói đang giữ (`activePlans`), admin cấp gói, nhắc sắp hết hạn |
-| `GroupService` | LearnerGroup | Mở nhóm gia đình / lớp, xác nhận đồng ý phụ huynh, kết thúc nhóm, đếm chỗ trống; bật / tắt hậu trắc (`setPostTest`, PR #32; từ quiz v3 16/11 cả gia đình: bật cần gói đúng loại nhóm CLASS→TEACHER, FAMILY→PARENT, tắt chỉ cần chủ nhóm, nhóm đã đóng → 8008) |
+| `GroupService` | LearnerGroup | Mở nhóm gia đình / lớp, xác nhận đồng ý phụ huynh, kết thúc nhóm, đếm chỗ trống |
 | `SlotService` | LearnerSlot | Mở slot (một hoặc nhiều), trả, xoá sạch, đổi PIN, trẻ đăng nhập |
-| `PlayService` | ChoiceEvent, MiniGameResult, RunState | Nhận lô một chương, chống ghi trùng |
-| `QuizService` **(có ruột)** | Question, Quiz, QuizResult, QuizAnswer | Quiz hai kiểu (quiz.md v2, 16/10): nhập kho, giáo viên soạn đề CLASS_TEST từ kho chung; hậu trắc POST_TEST BE tự tạo theo chương cho lớp bật cờ (tạo lúc em đọc danh sách, khoá dòng lớp); chấm, kết quả từng em. PR #32 (Thanh), production 17/10. Quiz v3 (16/11): đề có `mode` PRACTICE / TEST (bắt buộc khi tạo, nháp cũ phải chọn trước khi phát), `newQuestions` lưu cùng giao dịch, câu của chính giáo viên được vào đề, gia đình có hậu trắc, kết quả giáo viên có cột lượt làm + `paper` |
+| `GameRunService` **(có ruột)** | GameRun, GameChoice | Vào chơi, đọc trạng thái, ghi một lần chọn, chơi thử cho khách |
+| `QuizService` **(có ruột)** | Question, Quiz, QuizResult, QuizAnswer | Nhập kho, giáo viên soạn đề CLASS_TEST từ kho chung; chấm, kết quả từng em. PR #32 (Thanh), production 17/10. Quiz v3 (16/11): đề có `mode` PRACTICE / TEST (bắt buộc khi tạo, nháp cũ phải chọn trước khi phát), `newQuestions` lưu cùng giao dịch, câu của chính giáo viên được vào đề, kết quả giáo viên có cột lượt làm + `paper` |
 | `TeacherQuestionService` **(có ruột, quiz v3 16/11)** | Question (`ownerId` khác null) | "Câu của tôi": lưu lô 1–100 câu (trùng nội dung chuẩn hoá với câu chưa rút của chính người đó → dùng lại id; lỗi trả theo vị trí trong `result`), sửa (câu nằm trong đề đã phát → 8009), xoá (đã vào đề → chỉ ẩn `retiredAt`), sao câu kho chung (`copiedFromId`; câu hậu trắc / của người khác → 8007). Cần gói TEACHER. `QuizServiceImpl.createQuiz` gọi `saveMine` trong cùng giao dịch cho `newQuestions` |
 | `QuizAttemptService` **(có ruột, quiz v3 16/11)** | QuizAttempt | Lượt làm: mở đề tạo đề riêng đã xáo (`paper`, bean `Random quizRandom` = SecureRandom trong `QuizConfig`, test thay `Random(42)`), tự lưu câu, nộp (idempotent), xem lại; đồng hồ BE tính, chốt lười lượt quá `deadline + app.quiz.grace-seconds`; lần nộp đầu của (đề, em) ghi `QuizResult` + `QuizAnswer` (chỉ số gốc). Mọi đường khoá dòng slot trước. Giáo viên xem kết quả → `finalizeExpired` khoá các slot liên quan rồi chốt |
 | `QuestionBankService` **(có ruột)** | Question | Kho câu hỏi trong Studio cho ba vai nội bộ (17/10, cách 1): xem toàn kho, thêm (externalId tự sinh, `replacesId` thay câu cũ), sửa, rút / đưa lại; câu đã nằm trong đề đã phát thì khoá chữ / lựa chọn / đáp án (8009), chỉ sửa nhãn; không xoá cứng. Reviewer chỉ đọc |
-| `ReportService` | GroupReport, GroupReportRow | Đông cứng báo cáo lúc kết thúc nhóm; slot report (19/11) tính sống `chapters` (nhãn lựa chọn + `deliberate` tra JSON bản đã chơi, mini-game x/y, hậu trắc NONE / PENDING / SUBMITTED), `concepts` x/y + mức, `finalReport` từ bảng sự kiện bất biến |
-| `PersonalizationService` **(có ruột, BE #57 12/11, #62 17/11)** + `Personalizer` (bean thuần, không DB) | LearnerSlot (`personalization` JSON) | Cá nhân hoá theo bé: lưu câu trả lời theo nguồn (`CHILD`, `GAME`), tính nhãn + trạng thái mỗi lần đọc, chủ nhóm chỉ thấy trạng thái, ghép chương theo nhãn khi bé chơi. Chi tiết: mục "Cá nhân hoá — cách nó chạy" |
-| `AchievementService` | Achievement | Thành tựu, chứng chỉ (đổi thưởng đã bỏ) |
+| `ReportService` + `ReportStore` **(có ruột)** | LearnerReport, ClassReport | Báo cáo một bé và báo cáo lớp: chụp số lúc xong, xếp việc viết lời, luôn có bản theo luật |
 | `PaymentService` **(có ruột)** | Transaction, Entitlement (cấp từ thanh toán) | PayOS theo SDK chính chủ: tạo link (`orderCode` do mình sinh), xem / huỷ theo `orderCode`, webhook `verify(body)` → PAID tạo Entitlement và **luôn trả 200**, admin đăng ký URL webhook, cron đối soát PENDING |
 | `PlanService` **(có ruột)** | Plan | Bảng giá công khai; admin đặt giá và số tháng từng gói (chưa có dòng thì chưa bán được gói đó) |
 | `AdminService` **(có ruột 15/10)** | AccountRole, RoleGrantLog | Cấp và thu vai nội bộ (`ADMIN`, `GAME_EDITOR`, `GAME_REVIEWER`, `GAME_MANAGER`): cấp trùng là lặp vô hại, mỗi thay đổi ghi `RoleGrantLog` kèm lý do bắt buộc, admin không tự thu `ADMIN` của mình; `findAccount(email)` tra tài khoản cho màn cấp vai, trả cùng dạng `/api/auth/me`; `listInternalAccounts()` liệt kê ai đang giữ vai nội bộ (một truy vấn join fetch, không phân trang); `listRoleLog()` đọc sổ `RoleGrantLog` mới nhất trước, lọc theo người, kẹp trang như giao dịch (16/10, sau sự cố 01:31 thu nhầm ADMIN của Hưng). `AdminController` có ruột giá gói, giao dịch và vai |
-| `LearnerModelService` | ConceptMastery, DailySummary | Knowledge tracing, phân cụm lớp, tổng kết mỗi đêm qua AI provider, bản theo luật khi AI lỗi |
 
 ---
 
@@ -97,17 +104,15 @@ mới tạo dòng và sinh mã. Xoá sạch một em (`WIPED`) thì hàng vẫn 
 **4. LOCKED không lưu.** "Đang khoá" = `lockedUntil > now`. Không có job mở khoá, nên không có cách nào
 để `status` và đồng hồ lệch nhau.
 
-**5. Số thì đóng băng, danh tính thì đọc sống.** `GroupReportRow` chỉ giữ con số và một tham chiếu tới
-slot — **không chép tên vào**.
+**5. Số thì đóng băng, danh tính thì đọc sống.** `LearnerReport.facts` không chứa tên bé hay tên món mục tiêu; tên đọc từ slot lúc mở.
 
-**6. Chống ghi trùng bằng UNIQUE thật.** `ChoiceEvent(slot, chapter, attempt, scene)` và
-`MiniGameResult(slot, chapter, attempt, game, item)` là `@UniqueConstraint`; lô gửi lại thì ghi đè vô
-hại, không cộng hai lần. **Luôn nhận lô kể cả khi gói đã hết hạn**, chỉ không mở khoá chương mới.
+**6. Chống ghi trùng bằng UNIQUE thật.** `GameChoice` có UNIQUE(run, step) và UNIQUE(run, scene); gửi lại đúng lần bấm cũ thì trả
+trạng thái hiện tại, không trừ xu hai lần.
 
-**7. Ra ngoài chỉ có con số.** Job tổng kết gửi mô hình ngôn ngữ con số đã tính kèm mã slot. Không bao
-giờ gửi tên. AI lỗi thì ghi bản theo luật với `DailySummary.source = RULE`, người lớn vẫn có báo cáo.
+**7. Ra ngoài chỉ có gói ẩn danh.** Việc viết lời báo cáo gửi mô hình ngôn ngữ không kèm tên. AI lỗi thì người lớn vẫn có báo cáo
+với lời viết theo luật.
 
-**8. Ngày theo giờ Việt Nam.** `Entitlement.startsOn / expiresOn` và `DailySummary.summaryDate` tính
+**8. Ngày theo giờ Việt Nam.** `Entitlement.startsOn / expiresOn` tính
 bằng `ZoneId.of("Asia/Ho_Chi_Minh")`, không dùng giờ máy chủ.
 
 ---
@@ -142,29 +147,6 @@ spring-security-test, không cần AuthService).
 **Còn thiếu:** đăng ký URL webhook với PayOS (`POST /api/payments/webhook/confirm`, admin, hoặc gọi API
 confirm-webhook ngay trên VPS) — chỉ làm sau khi VPS chạy bản này; và `AuthService` để có JWT thật.
 
-## Cá nhân hoá — cách nó chạy
-
-Một bản game, nhiều nhãn: mỗi chương vẫn là **một** JSON đóng băng, kèm `personalization.tokens` (từ thay theo nhãn, mỗi token một chiều)
-và `variants` trên cảnh / lựa chọn / thẻ (ghi đè trường bề mặt). Danh mục nhãn: `src/main/resources/personalization/catalog.json`
-(`gender` 2, `age` 3, `interest` 8). API và luật: `build/api-docs/personalization.md` (ngoài repo), hub `#/ca-nhan-hoa`.
-
-1. **Chỉ bé trả lời** (Hưng 17/11, BE #62). `learner_slot.personalization` = `{"CHILD":{…},"GAME":{…}}`, chỉ mã đáp án.
-   `Personalizer.resolve`: bé chọn → lấy; bé bỏ qua → game chọn phụ (chỉ `gender`, `interest`); còn lại → không nhãn = bản gốc.
-   Khoá `PARENT` cũ bị bỏ qua và xoá ở lần bé ghi kế tiếp. Xoá sạch slot → cột về NULL (`SlotServiceImpl`).
-2. **Người lớn chỉ thấy trạng thái.** `GET /api/slots/{id}/personalization` (chủ nhóm, gia đình lẫn lớp) trả `status`;
-   không có API ghi cho người lớn (PUT → 405). Trạng thái tính ra (`PersonalizationService.view`), không lưu cột.
-3. **Ghép khi bé chơi, chấm trên bản gốc.** `GET /api/play/releases/{v}/chapters/{code}` → `Personalizer.compose` theo nhãn hiện tại,
-   kèm `variantKey`, header `no-store, private`. Khảo sát hỏng → trả bản gốc, không chặn bé. `PlayServiceImpl` chấm trên JSON gốc
-   của bản phát hành, nên biến thể không bao giờ đụng điểm / tiền / đáp án / đường đi (`Personalizer.STRUCTURAL`).
-4. **Luật kiểm nội dung là ràng buộc mềm** (Hưng 17/11, BE #61). `Personalizer.check` ghép mọi tổ hợp và so với bản gốc → chỉ cảnh báo
-   (lưu nháp `PUT …/draft`, xem nháp `GET …/draft` → `warnings[]`). **Chặn gửi duyệt duy nhất** (400 / 1001):
-   `Personalizer.tokensInScoringFields` — token `{{x}}` ở trường cấu trúc / chấm điểm, vì BE chấm JSON gốc còn token → bé thấy đúng,
-   báo cáo người lớn ghi sai. Thêm luật chấm đọc khoá chữ mới thì phải thêm khoá đó vào `STRUCTURAL`.
-5. **Giọng đọc:** chương có cá nhân hoá thì `VoiceKeys` gom câu của mọi tổ hợp để sinh sẵn.
-
-Test: `PersonalizerTest`, `PersonalizationContentFlowTest`, `PlayFlowTest` (ca cá nhân hoá + giáo viên chỉ thấy trạng thái).
-Chưa làm: chụp nhãn theo lần chơi (`RunLabelSnapshot`) để báo cáo phụ huynh hiện đúng chữ bé đã thấy.
-
 ## Vòng đời lưu trữ — cách nó chạy (27/11, mặc định TẮT)
 
 Spec `build/spec-luu-tru-be-2026-11-27.md` (ngoài repo). BE chỉ quyết định và ghi trạng thái (`ArchiveItem`, nhật ký `ArchiveLog`);
@@ -174,8 +156,9 @@ BE không xoá tệp kho theo vòng đời, không gọi tiến trình ngoài; v
 - `app.archive.mode` OFF | DRY_RUN | ON (lạ → OFF). OFF: job không chạy, API Studio rỗng, claim rỗng. DRY_RUN: đếm + xem được,
   không phát việc, không lưu trữ bản phát hành.
 - "Đang dùng" = `AssetServiceImpl.usageIndexForArchive` (cùng bộ quét + cache `frozenRefs` của kho ảnh, bỏ bản đã lưu trữ, tính cả
-  giọng biến thể `personalization.voiceReady` và mọi giọng nháp chưa phát hành sẽ cần). Giọng đã lưu trữ thì
+  mọi giọng nháp chưa phát hành sẽ cần). Giọng đã lưu trữ thì
   `VoiceKeys.readyKeys` coi như chưa sinh (không gắn `voiceUrl`). Khoá máy lưu trữ kiểm ở `ArchiveWorkerConfig` (interceptor). Kho ảnh và nút xoá vẫn dùng `usageIndex()` đủ mọi bản.
+- Bản phát hành còn `GameRun` trỏ tới thì không bao giờ đếm: bé nghỉ lâu quay lại vẫn cần cả nội dung lẫn ảnh, giọng.
 - `ArchivePolicy` (chế độ, thời hạn, chốt chặn ở luồng đang chạy) tách khỏi `ArchiveServiceImpl` để kho ảnh / nội dung gọi được
   mà không vòng phụ thuộc. Chốt: lưu nháp / gửi duyệt / phát hành trỏ tệp đã lưu trữ → 6011; đặt / lùi về bản đã lưu trữ → 6012.
 - Phanh: bản đang chạy không trỏ tệp nào, hoặc mồ côi mới > `max-new-orphan-ratio` → job không đổi gì, ghi JOB_ABORTED.
@@ -227,8 +210,8 @@ trước khi chạy lại script. Entity/enum vẫn sinh lại hoàn toàn — r
   mới), thu hồi bản đang chạy (6006 khi không còn bản để lùi). Khoá: `GameReleaseRepository.lockCurrent()` đầu mọi thao
   tác bản phát hành, `ChapterDraftRepository.findFirst…` (FOR UPDATE) ở mọi đường ghi nháp. **Bẫy:** enum `ChangeClass`
   sinh theo abc (MAJOR, MINOR, PATCH) — đừng dùng `ordinal()` / `compareTo` để tìm loại cao nhất. Chưa làm: ContentReview /
-  VoiceClip, `buildVersion` thành khoá ngoại tới `GameRelease`, ghim bản cho lượt chơi (Known Gap: thu hồi / lùi bản
-  về bản ít chương hơn làm `totalChaptersCurrent` lệch) — kế hoạch `build/studio-giai-doan-2-huong-dan-2026-10-12.md`.
+  VoiceClip, `buildVersion` thành khoá ngoại tới `GameRelease`
+  — kế hoạch `build/studio-giai-doan-2-huong-dan-2026-10-12.md`.
   `ChapterDraft.changeClass` là enum mới trên cột mới: Hibernate tạo CHECK đủ 3 giá trị khi thêm cột. RELEASED là giá trị
   mới trên cột CŨ → phải chạy `ops/finteen-deploy/alter-draft-status-check-20261023.sql` trên production TRƯỚC khi merge.
 - **Cửa đăng nhập nội bộ** (23/10, Hưng chốt "tài khoản nội bộ là riêng, không phải khách hàng"): `POST

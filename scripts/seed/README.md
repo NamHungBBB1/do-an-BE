@@ -28,10 +28,10 @@ không ghi gì. Muốn seed lại: tắt BE rồi bật lại (H2 bộ nhớ là
 | Phần | Dữ liệu |
 |---|---|
 | Nội bộ | `admin@demo.test` (ADMIN), `editor@`, `reviewer@`, `manager@demo.test` (GAME_EDITOR / REVIEWER / MANAGER, admin cấp qua `/api/admin/roles/grant`) |
-| Nội dung | CH01–CH03 từ `src/test/resources/content/` (cùng tệp `ContentSchemaTest` kiểm): editor lưu nháp + gửi duyệt, reviewer duyệt, manager phát hành → bản `1.0.0` |
-| Phụ huynh | `parent@demo.test`, gói PARENT 3 tháng (admin cấp, không qua thanh toán), nhóm FAMILY "Nhà demo", 2 slot (Bé An, Bé Bình) |
-| Giáo viên | `teacher@demo.test`, gói TEACHER 3 tháng, lớp CLASS "Lớp 8A demo", **xác nhận đồng ý phụ huynh trước** rồi mới mở 3 slot (Minh, Lan, Huy) |
-| Chơi | Bé An xong CH01 + CH02 qua `/api/play/chapter` (chọn phương án đầu của mỗi cảnh chọn; mini-game đúng, cố ý sai 1 thẻ Cần / Muốn) |
+| Nội dung | CH01–CH04 của game 14 ngày, mục `seed` trong `src/test/resources/game/games.json` (lời là chữ tạm): editor lưu nháp + gửi duyệt, reviewer duyệt, manager phát hành → bản `1.0.0` |
+| Phụ huynh | `parent@demo.test`, gói PARENT (admin cấp, không qua thanh toán), nhóm FAMILY "Nhà demo", 2 slot có món mục tiêu (Bé An, Bé Bình) |
+| Giáo viên | `teacher@demo.test`, gói TEACHER, lớp CLASS "Lớp 8A demo", **xác nhận đồng ý phụ huynh trước** rồi mới mở 3 slot (Minh, Lan, Huy) |
+| Chơi | Bé An chơi hết 14 ngày qua `/api/play/run` + `/api/play/choice` (luôn bấm nút đầu tiên đủ xu) |
 | Quiz | 3 câu `DEMO-Q1..3` (pool `DEMO`, nhập qua `/api/admin/questions/import`, upsert theo `externalId`), một đề CLASS_TEST đã phát, Minh nộp bài |
 
 Cuối cùng script tự đọc lại bằng API (bản hiện tại, báo cáo Bé An, báo cáo lớp); lệch là thoát với mã lỗi.
@@ -50,6 +50,5 @@ sửa `DOMAIN` thành hộp thư mình đọc được (hoặc cấu hình BE g�
 
 ## Chưa có
 
-- Khối `chapters` / `concepts` trong `GET /api/slots/{id}/report` vẫn rỗng: BE chưa làm đợt 2 của báo cáo. Dữ liệu chơi
-  (lựa chọn, kết quả mini-game) đã ghi, `progress` và `indicators` có số.
-- Chỉ CH01–CH03 (bản trong repo). CH04–CH08 khuôn v3 chưa có trong repo BE.
+- Lớp chưa em nào chơi game nên báo cáo lớp chỉ có danh sách em. AI tắt thì lời báo cáo là bản viết theo luật.
+- Chương chưa có ảnh và giọng thật.

@@ -30,12 +30,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 
 /**
- * Phát hành nội dung cho test KHÔNG thuộc Studio (play, quiz, report). Từ PR C (23/10) publish chỉ gom nháp đã duyệt
+ * Phát hành nội dung cho test KHÔNG thuộc Studio. Từ PR C (23/10) publish chỉ gom nháp đã duyệt
  * và BE tự tính số hiệu, nên các test này không còn tự đặt "1.0.2" / "1.0.3"… được nữa.
  *
  * Xoá sạch nội dung (như ContentFlowTest — mọi class dùng chung một H2, thứ tự class khác nhau giữa Linux và Windows),
  * lưu nháp qua API, đánh dấu APPROVED thẳng trong repo (bỏ khâu duyệt hai người — đã có test riêng ở
- * StudioDraftReviewFlowTest / ContentFlowTest), rồi phát hành bằng {@link #releaseLegacy}. Trả số hiệu (luôn 1.0.0).
+ * StudioDraftReviewFlowTest / ContentFlowTest), rồi phát hành bằng {@link #releaseDirect}. Trả số hiệu (luôn 1.0.0).
  */
 final class ContentTestSupport {
 
@@ -73,41 +73,19 @@ final class ContentTestSupport {
                                String note) throws Exception {
         repos.wipe();
         for (var e : chapters.entrySet()) {
-            if (e.getKey().compareTo("CH04") > 0) {   // Studio chỉ nhận CH01–CH04; game cũ có 8 chương
-                saveLegacyDraft(repos, e.getKey(), e.getValue());
-                continue;
-            }
             var res = mvc.perform(put("/api/studio/chapters/" + e.getKey() + "/draft").with(admin)
                     .contentType(MediaType.APPLICATION_JSON).content(e.getValue())).andReturn().getResponse();
             assertThat(res.getStatus()).as(res.getContentAsString(StandardCharsets.UTF_8)).isEqualTo(200);
             approve(repos, e.getKey(), ChangeClass.MAJOR, true);
         }
-        return releaseLegacy(mvc, repos, note);
-    }
-
-    private static void saveLegacyDraft(Repos repos, String code, String json) throws IOException {
-        Chapter c = new Chapter();
-        c.setCode(code);
-        c.setChapterNumber(Integer.parseInt(code.substring(2)));
-        c.setTitle(new ObjectMapper().readTree(json).path("title").asText(code));
-        c.setCreatedAt(Instant.now());
-        ChapterDraft d = new ChapterDraft();
-        d.setChapter(repos.chapters().save(c));
-        d.setContent(json);
-        d.setStatus(DraftStatus.APPROVED);
-        d.setChangeClass(ChangeClass.MAJOR);
-        d.setRevision(1);
-        d.setReviewedRevision(1);
-        d.setCreatedAt(Instant.now());
-        d.setUpdatedAt(Instant.now());
-        repos.drafts().save(d);
+        return releaseDirect(mvc, repos, note);
     }
 
     /**
-     * Phát hành nội dung khuôn CŨ thẳng vào DB: API phát hành nay chỉ nhận khuôn days-1 đủ 4 chương, còn test của phần chơi cũ
-     * vẫn cần bản cũ cho tới khi phần đó bị gỡ. Gom nháp APPROVED + chương còn lại của bản đang chạy, đóng băng giọng như thật.
+     * Phát hành nội dung tối giản thẳng vào DB: API phát hành chỉ nhận khuôn days-1 đủ 4 chương, còn test kho ảnh, giọng,
+     * lưu trữ chỉ cần vài cảnh trỏ tới tệp. Gom nháp APPROVED + chương còn lại của bản đang chạy, đóng băng giọng như thật.
      */
-    static String releaseLegacy(MockMvc mvc, Repos repos, String note) {
+    static String releaseDirect(MockMvc mvc, Repos repos, String note) {
         VoiceKeys voiceKeys = mvc.getDispatcherServlet().getWebApplicationContext().getBean(VoiceKeys.class);
         GameRelease current = repos.releases().findFirstByIsCurrentTrue().orElse(null);
         Map<Chapter, String> content = new LinkedHashMap<>();
@@ -117,7 +95,7 @@ final class ContentTestSupport {
             String old = current == null ? null : repos.releaseChapters()
                     .findByRelease_IdAndChapter_Code(current.getId(), c.getCode()).map(ReleaseChapter::getContent).orElse(null);
             if (d != null && d.getStatus() == DraftStatus.APPROVED) {
-                content.put(c, voiceKeys.freezeJson(d.getContent()));
+                content.put(c, voiceKeys.attachJson(d.getContent()));
                 top = old == null || d.getChangeClass() == ChangeClass.MAJOR ? ChangeClass.MAJOR
                         : top == ChangeClass.PATCH ? d.getChangeClass() : top;
                 d.setStatus(DraftStatus.RELEASED);

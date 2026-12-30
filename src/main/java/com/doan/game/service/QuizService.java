@@ -6,7 +6,7 @@ import com.doan.game.DTO.response.*;
 import java.util.UUID;
 
 /**
- * Quiz hai kiểu (quiz.md v2, Hưng chốt 16/10). Kho câu hỏi: admin nhập (upsert theo externalId); giáo viên chọn câu kho chung (chapter NULL) soạn đề CLASS_TEST cho một lớp, publish rồi bất biến. Hậu trắc: lớp bật cờ postTestEnabledAt thì khi em xong chương N, BE tự tạo đề POST_TEST (một đề / lớp / chương, chụp questionIds lúc tạo, không hạn nộp) và em thấy trong danh sách của mình. Mỗi em nộp một lần, máy chủ chấm, lưu từng câu; đáp án không bao giờ xuống trẻ.
+ * Quiz hai kiểu (quiz.md v2, Hưng chốt 16/10). Kho câu hỏi: admin nhập (upsert theo externalId); giáo viên chọn câu kho chung (chapter NULL) soạn đề CLASS_TEST cho một lớp, publish rồi bất biến. Mỗi em nộp một lần, máy chủ chấm, lưu từng câu; đáp án không bao giờ xuống trẻ.
  *
  * Bảng phụ trách: Question, Quiz, QuizResult, QuizAnswer
  */

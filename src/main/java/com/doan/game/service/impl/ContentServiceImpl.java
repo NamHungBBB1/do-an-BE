@@ -52,7 +52,6 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -85,7 +84,6 @@ public class ContentServiceImpl implements ContentService {
     private final Clock clock;
     private final String assetBase;
     private final VoiceKeys voiceKeys;
-    private final Personalizer personalizer;
     private final ArchivePolicy archivePolicy;
     /** Nội dung chơi máy đạt gần nhất: xem trước rồi phát hành ngay thì khỏi chơi lại vài giây. */
     private volatile String machineChecked;
@@ -95,7 +93,7 @@ public class ContentServiceImpl implements ContentService {
                               AccountRepository accountRepo, AccountRoleRepository accountRoleRepo,
                               ObjectMapper objectMapper, ContentSchema contentSchema, Clock clock,
                               @Value("${app.assets.base-url}") String assetBase, VoiceKeys voiceKeys,
-                              Personalizer personalizer, ArchivePolicy archivePolicy) {
+                              ArchivePolicy archivePolicy) {
         this.chapterRepo = chapterRepo;
         this.draftRepo = draftRepo;
         this.releaseRepo = releaseRepo;
@@ -107,7 +105,6 @@ public class ContentServiceImpl implements ContentService {
         this.clock = clock;
         this.assetBase = assetBase.replaceAll("/+$", "");
         this.voiceKeys = voiceKeys;
-        this.personalizer = personalizer;
         this.archivePolicy = archivePolicy;
     }
 
@@ -133,14 +130,6 @@ public class ContentServiceImpl implements ContentService {
         GameRelease release = releaseRepo.findByVersion(version)
                 .orElseThrow(() -> new AppException(ErrorCode.NOT_FOUND, "không có phiên bản " + version));
         return publicView(release, code);
-    }
-
-    @Override
-    @Transactional(readOnly = true)
-    public JsonNode releaseChapterFor(String version, String code, java.util.Map<String, String> labels) {
-        GameRelease release = releaseRepo.findByVersion(version)
-                .orElseThrow(() -> new AppException(ErrorCode.NOT_FOUND, "không có phiên bản " + version));
-        return chapterOf(release, code, labels);
     }
 
     @Override
@@ -204,7 +193,7 @@ public class ContentServiceImpl implements ContentService {
         draftRepo.save(draft);
         log.info("Lưu nháp chương {} (revision {}) bởi {}", code, draft.getRevision(), callerId);
         return new DraftSavedResponse(saved.getCode(), saved.getChapterNumber(), saved.getTitle(), draft.getRevision(),
-                contentSchema.check(workingGame()), personalizationWarnings(content));
+                contentSchema.check(workingGame()));
     }
 
     @Override
@@ -248,7 +237,7 @@ public class ContentServiceImpl implements ContentService {
         for (Chapter c : plan.chapters()) {
             ChapterDraft d = changed.get(c.getId());
             // Đóng băng kèm giọng đã sinh tới lúc phát hành (câu chưa có giọng thì không có voiceUrl — FE hiện chữ).
-            String content = d == null ? frozen.get(c.getId()).getContent() : voiceKeys.freezeJson(d.getContent());
+            String content = d == null ? frozen.get(c.getId()).getContent() : voiceKeys.attachJson(d.getContent());
             ObjectNode root = (ObjectNode) parse(content, c.getCode());
             root.set("rules", contentSchema.rules());
             String frozenJson = write(root);
@@ -392,7 +381,7 @@ public class ContentServiceImpl implements ContentService {
         // Gắn giọng lúc đọc: câu vừa được máy sinh nộp có voiceUrl ngay, không cần lưu lại nháp.
         return new DraftContentResponse(toDraftSummary(d),
                 parse(voiceKeys.attachJson(d.getContent()).replace(ASSET_PLACEHOLDER, assetBase), code),
-                contentSchema.check(workingGame()), personalizationWarnings(parse(d.getContent(), code)));
+                contentSchema.check(workingGame()));
     }
 
     @Override
@@ -551,27 +540,6 @@ public class ContentServiceImpl implements ContentService {
                         "phiên bản " + release.getVersion() + " không có chương " + code));
     }
 
-    /** Chương game CŨ ghép theo nhãn cá nhân hoá của bé; gỡ cùng phần cá nhân hoá. */
-    private JsonNode chapterOf(GameRelease release, String code, Map<String, String> labels) {
-        String raw = requireReleaseChapter(release, code).getContent();
-        JsonNode src = parse(raw, code);
-        if (ContentSchema.isDays(src)) {
-            throw new AppException(ErrorCode.NOT_FOUND, "phiên bản " + release.getVersion() + " chơi qua /api/play/run");
-        }
-        // Giọng gắn lại sau khi ghép vì khoá giọng tính trên chữ đã thay token. Chương không cá nhân hoá: giọng đã gắn lúc phát hành.
-        String variantKey = Personalizer.BASE_KEY;
-        if (raw.contains("\"personalization\"") || raw.contains("\"variants\"")) {
-            variantKey = personalizer.variantKey(src, labels);
-            Set<String> ready = VoiceKeys.frozenReady(src);   // đóng băng lúc phát hành; bản cũ không có → hỏi DB
-            JsonNode composed = personalizer.compose(src, labels);
-            raw = write(ready != null ? voiceKeys.attachWith(composed, ready) : voiceKeys.attach(composed));
-        }
-        // Thay tiền tố kho file lúc trả: JSON đóng băng giữ placeholder, đổi domain không cần phát hành lại.
-        ObjectNode node = (ObjectNode) parse(raw.replace(ASSET_PLACEHOLDER, assetBase), code);
-        // FE giữ tới hết chương như releaseVersion; báo cáo đợt sau dùng để hiện đúng chữ trẻ đã thấy.
-        return node.put("releaseVersion", release.getVersion()).put("variantKey", variantKey);
-    }
-
     private List<String> chapterJsons(GameRelease release) {
         return releaseChapterRepo.findByRelease_IdOrderByChapter_ChapterNumberAsc(release.getId()).stream()
                 .map(ReleaseChapter::getContent).toList();
@@ -699,11 +667,6 @@ public class ContentServiceImpl implements ContentService {
         if (!errors.isEmpty()) {
             throw new AppException(ErrorCode.VALIDATION_FAILED, ContentSchema.summary(errors));
         }
-    }
-
-    /** Chỉ chương game cũ mới có; gỡ cùng phần cá nhân hoá. */
-    private List<String> personalizationWarnings(JsonNode content) {
-        return personalizer.check(content).stream().map(p -> "cá nhân hoá: " + p).toList();
     }
 
     /**

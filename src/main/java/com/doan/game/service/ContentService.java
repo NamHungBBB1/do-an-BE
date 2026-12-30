@@ -5,7 +5,6 @@ import com.doan.game.DTO.request.GamePreviewRequest;
 import com.doan.game.DTO.request.RecallReleaseRequest;
 import com.doan.game.DTO.request.ReviewDraftRequest;
 import com.doan.game.DTO.request.SubmitDraftRequest;
-import com.doan.game.DTO.response.ChapterSummaryResponse;
 import com.doan.game.DTO.response.DraftContentResponse;
 import com.doan.game.DTO.response.DraftSavedResponse;
 import com.doan.game.DTO.response.GamePreviewResponse;
@@ -34,9 +33,6 @@ public interface ContentService {
 
     /** Tên chương và ngày trong một phiên bản, KHÔNG có cảnh: bé nhận từng đoạn qua /api/play/run. 1003 nếu không có. */
     JsonNode releaseChapter(String version, String code);
-
-    /** Game CŨ: JSON chương đủ cảnh, ghép theo nhãn cá nhân hoá của trẻ, kèm {@code variantKey}. Chương days-1 → 1003. */
-    JsonNode releaseChapterFor(String version, String code, java.util.Map<String, String> labels);
 
     /** Như trên nhưng theo bản hiện tại. */
     JsonNode currentChapter(String code);

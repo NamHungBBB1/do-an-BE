@@ -42,7 +42,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  *
  * Kiểm contract Hưng duyệt 08/10 (đợt 1; FAMILY đổi 16/11 quiz v3: object rỗng như CLASS thay vì null),
  * token người lớn bị 403/3004, thiếu token 401/3003, slot đã trả → 3009, slot đã xoá → 3007;
- * khối progress / achievements / recentActivities đúng mặc định đợt 1.
+ * khối progress / recentActivities đúng mặc định khi chưa chơi (đang chơi: GameRunFlowTest).
  * Đồng hồ đóng băng 10:00 02/10/2026 giờ VN — gói cấp trong test luôn còn hạn.
  */
 @SpringBootTest(properties = "spring.jpa.properties.hibernate.hbm2ddl.halt_on_error=true")
@@ -54,19 +54,6 @@ class LearnerDashboardFlowTest {
 
     @Autowired MockMvc mvc;
 
-    /**
-     * totalChapters = số chương của bản phát hành hiện tại (10/10). Các test dùng chung một H2, nên
-     * ContentFlowTest có thể đã phát hành trước → hỏi chính API nội dung thay vì đoán null hay 1.
-     */
-    private Object expectedTotalChapters() throws Exception {
-        var res = mvc.perform(get("/api/content/current")).andReturn().getResponse();
-        if (res.getStatus() != 200) {
-            return null;
-        }
-        return new com.fasterxml.jackson.databind.ObjectMapper()
-                .readTree(res.getContentAsString(java.nio.charset.StandardCharsets.UTF_8))
-                .path("result").path("chapters").size();
-    }
     @Autowired AccountRepository accountRepo;
     @Autowired EntitlementRepository entitlementRepo;
     @Autowired AuthFlowTest.MailCatcher mailCatcher;
@@ -77,7 +64,7 @@ class LearnerDashboardFlowTest {
     }
 
     // ------------------------------------------------------------------ FAMILY
-    /** Đợt 1: learner đầy đủ, mọi khối còn lại mặc định; FAMILY (từ quiz v3, 16/11) có khối quiz rỗng — chỉ hậu trắc. */
+    /** Bé chưa chơi: learner đầy đủ, mọi khối còn lại mặc định; gia đình có khối quiz rỗng. */
     @Test
     void familyDashboardShowsLearnerAndEmptyBlocks() throws Exception {
         String parent = parentToken("dashfam");
@@ -95,16 +82,12 @@ class LearnerDashboardFlowTest {
                 .andExpect(jsonPath("$.result.learner.badge").value("nhi dong"))
                 .andExpect(jsonPath("$.result.learner.groupContext").value("FAMILY"))
                 .andExpect(jsonPath("$.result.learner.groupName").value("Nha demo"))
-                // Đúng mặc định đợt 1 trong bảng "Theo đợt".
-                .andExpect(jsonPath("$.result.progress.totalChapters").value(expectedTotalChapters()))
-                .andExpect(jsonPath("$.result.progress.completedChapters").value(0))
-                .andExpect(jsonPath("$.result.progress.chaptersDone").isEmpty())
-                .andExpect(jsonPath("$.result.progress.continueChapter").value(1))
+                .andExpect(jsonPath("$.result.progress.totalDays").value(14))
+                .andExpect(jsonPath("$.result.progress.day").value(nullValue()))
+                .andExpect(jsonPath("$.result.progress.finished").value(false))
                 .andExpect(jsonPath("$.result.progress.lastPlayedAt").value(nullValue()))
-                // Quiz v3: gia đình cũng có khối quiz (chỉ hậu trắc) — chưa bật / chưa xong chương thì hai mảng rỗng.
                 .andExpect(jsonPath("$.result.quizzes.pending").isEmpty())
                 .andExpect(jsonPath("$.result.quizzes.completed").isEmpty())
-                .andExpect(jsonPath("$.result.achievements").isEmpty())
                 .andExpect(jsonPath("$.result.recentActivities").isEmpty());
     }
 

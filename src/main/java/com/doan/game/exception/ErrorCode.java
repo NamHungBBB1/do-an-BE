@@ -32,7 +32,6 @@ public enum ErrorCode {
             HttpStatus.BAD_REQUEST),
     BUILD_VERSION_REQUIRED(2002, "Thiếu build_version — không biết dòng log này sinh ra từ bản nào",
             HttpStatus.BAD_REQUEST),
-    BATCH_TOO_LARGE(2003, "Gửi quá nhiều dòng trong một lần", HttpStatus.PAYLOAD_TOO_LARGE),
 
     EMAIL_TAKEN(3001, "Email này đã có tài khoản", HttpStatus.CONFLICT),
     /** Dùng CHUNG cho sai email, sai mật khẩu, sai mã QR và sai PIN — đừng tách. */
@@ -125,12 +124,6 @@ public enum ErrorCode {
     RELEASE_INCOMPLETE(6016, "Một bản phát hành phải đủ 4 chương đã duyệt", HttpStatus.CONFLICT),
 
     // 7xxx — chơi game, lưu tiến độ (Hưng chốt 12/10).
-    RELEASE_CHAPTER_NOT_FOUND(7001, "Bản phát hành không có chương này", HttpStatus.NOT_FOUND),
-    SCENE_ITEM_NOT_IN_CHAPTER(7002, "Lô trỏ vào cảnh / lựa chọn / mini-game không có trong chương của bản này",
-            HttpStatus.BAD_REQUEST),
-    CHAPTER_NOT_UNLOCKED(7003, "Chưa tới lượt chương này hoặc attemptIndex không khớp",
-            HttpStatus.CONFLICT),
-    POST_TEST_REQUIRED(7004, "Hãy làm bài hậu trắc chương trước để mở chương tiếp", HttpStatus.CONFLICT),   // BR-53, 19/11
     // Game 14 ngày (hợp đồng chơi game 30/12, mục 4).
     PLAY_OUT_OF_SYNC(7005, "Game đã đi tiếp ở nơi khác — tải lại chỗ đang chơi", HttpStatus.CONFLICT),
     PLAY_OPTION_UNAVAILABLE(7006, "Lựa chọn này không có hoặc không đủ xu", HttpStatus.BAD_REQUEST),

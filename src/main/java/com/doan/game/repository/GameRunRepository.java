@@ -18,6 +18,8 @@ public interface GameRunRepository extends JpaRepository<GameRun, UUID> {
 
     boolean existsBySlot_Id(UUID slotId);
 
+    java.util.List<GameRun> findBySlot_IdIn(java.util.Collection<UUID> slotIds);
+
     /** Lượt chơi của cả nhóm, một câu; đọc {@code getSlot().getId()} không nạp slot. */
     java.util.List<GameRun> findBySlot_Group_Id(UUID groupId);
 

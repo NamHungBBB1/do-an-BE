@@ -316,33 +316,6 @@ public class GroupServiceImpl implements GroupService {
     }
 
     /**
-     * 16/10 (quiz.md v2): bật / tắt hậu trắc, idempotent. Chỉ chủ nhóm đang mở (đã đóng → 8008, không phải chủ →
-     * 3004). 16/11 (v3): gia đình cũng bật được — BẬT cần gói đúng loại nhóm còn hạn (CLASS → TEACHER, FAMILY → PARENT,
-     * thiếu → 3005), TẮT chỉ cần chủ nhóm — gói hết hạn vẫn tắt được. Giữ mốc bật lần đầu như confirmConsent.
-     */
-    @Override
-    @Transactional
-    public void setPostTest(UUID callerId, UUID groupId, boolean enabled) {
-        LearnerGroup group = requireOwnedGroup(callerId, groupId);
-        if (group.getClosedAt() != null) {
-            throw new AppException(ErrorCode.GROUP_NOT_CLASS_OR_CLOSED, "Nhóm đã đóng");
-        }
-        if (enabled) {
-            PlanKind needed = group.getContext() == LearningContext.FAMILY ? PlanKind.PARENT : PlanKind.TEACHER;
-            if (!entitlementService.activePlans(callerId).contains(needed)) {
-                throw new AppException(ErrorCode.PLAN_REQUIRED);
-            }
-            if (group.getPostTestEnabledAt() == null) {
-                group.setPostTestEnabledAt(Instant.now(clock));
-                groupRepo.save(group);
-            }
-        } else if (group.getPostTestEnabledAt() != null) {
-            group.setPostTestEnabledAt(null);
-            groupRepo.save(group);
-        }
-    }
-
-    /**
      * slotLimit trả ra FE: FAMILY = trần ví (base + add-on) để mua thêm slot là con số tự lớn; CLASS =
      * sĩ số đã đặt, bỏ trống thì bằng trần ví.
      */

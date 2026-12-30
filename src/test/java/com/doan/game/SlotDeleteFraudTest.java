@@ -79,7 +79,7 @@ class SlotDeleteFraudTest {
         String child = childLogin(code, "123456");
 
         LearnerSlot before = slotRepo.findById(UUID.fromString(slotId)).orElseThrow();
-        before.setPersonalization("{\"gender\":\"FEMALE\"}");
+        before.setGoalName("Xe của An");
         slotRepo.save(before);
 
         mvc.perform(delete("/api/slots/" + slotId).header("Authorization", "Bearer " + jwt))
@@ -93,7 +93,7 @@ class SlotDeleteFraudTest {
         assertThat(after.getDisplayName()).isNull();
         assertThat(after.getPinHash()).isNull();
         assertThat(after.getBadge()).isNull();
-        assertThat(after.getPersonalization()).isNull();
+        assertThat(after.getGoalName()).isNull();
         assertThat(after.getWipedAt()).isNotNull();
         assertThat(after.getTokenVersion()).isGreaterThanOrEqualTo(1);
 

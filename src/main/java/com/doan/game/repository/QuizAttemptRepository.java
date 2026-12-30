@@ -39,7 +39,4 @@ public interface QuizAttemptRepository extends JpaRepository<QuizAttempt, UUID> 
 
     /** Mọi lượt của một em (một câu) — danh sách của em lấy lượt mới nhất từng đề (attemptId). */
     List<QuizAttempt> findBySlot_IdOrderByAttemptNoAsc(UUID slotId);
-
-    /** Đường nộp cũ: hậu trắc em đã mở lượt làm thì không nộp đường cũ nữa (8010). */
-    boolean existsByQuiz_IdAndSlot_Id(UUID quizId, UUID slotId);
 }

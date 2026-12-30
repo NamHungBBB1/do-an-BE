@@ -26,7 +26,7 @@ stateDiagram-v2
 ## LearnerSlot lifecycle
 
 A learner slot is ACTIVE (UNLOCKED or temporarily LOCKED by wrong PINs) until a group closes (ARCHIVED) or the owner
-wipes it (WIPED); WIPED is terminal. Wiping anonymises the row in place (name, PIN, personalisation, badge are cleared,
+wipes it (WIPED); WIPED is terminal. Wiping anonymises the row in place (name, PIN, savings goal, badge are cleared,
 the code is kept but never handed out again) and bumps `token_version`, so a child token in the wild dies immediately.
 
 ```mermaid
@@ -46,58 +46,47 @@ stateDiagram-v2
     WIPED --> [*]
 ```
 
-## RunState lifecycle
+## GameRun lifecycle
 
-A child's run stays PLAYABLE, moving from NOT_STARTED through IN_PROGRESS to COMPLETED, and ends when the slot is archived or wiped.
+Each learner slot has exactly one run of the 14-day game. It starts when the learner enters the game with a savings goal set,
+is pinned to the release it started on, and finishes after the last choice of day 14. A run is never reset or replayed.
+There is no status column: a run is finished when `finished_at` is set.
 
 ```mermaid
 ---
-title: state machine RunState
+title: state machine GameRun
 ---
 stateDiagram-v2
-    [*] --> PLAYABLE
-    state PLAYABLE {
-        [*] --> NOT_STARTED
-        NOT_STARTED --> IN_PROGRESS : submitChapter [chapter 1]
-        IN_PROGRESS --> IN_PROGRESS : submitChapter [next chapter]
-        IN_PROGRESS --> COMPLETED : when(all chapters of current release done)
-        COMPLETED --> IN_PROGRESS : when(current release has more chapters)
-        COMPLETED --> IN_PROGRESS : submitChapter [chapter 1, new attempt]
-    }
-    PLAYABLE --> [*] : when(slot archived or wiped)
+    [*] --> PLAYING : startRun [goal set, current release playable]
+    PLAYING --> PLAYING : choose [scenes left]
+    PLAYING --> FINISHED : choose [last scene of day 14]
+    FINISHED --> [*]
 ```
 
-The draw.io figure draws the initial arrow straight to NOT_STARTED inside PLAYABLE; here it is written as the
-equivalent default entry (`[*] --> PLAYABLE`, then `[*] --> NOT_STARTED` inside), because Mermaid's default layout drops
-the `PLAYABLE --> [*]` arrow otherwise. Same UML semantics.
+This figure replaces the RunState figure of the retired 8-chapter game and has no draw.io version yet.
 
 ## Quiz lifecycle
 
-A quiz is either a teacher-made DRAFT that gets published or an auto-created post-test that starts PUBLISHED, and it closes when the due date passes.
+A quiz is created by a teacher as a DRAFT, gets published, and closes when the due date passes. Post-tests of the retired
+8-chapter game are no longer created or opened (30/12/2026); the draw.io figure still shows them.
 
 ```mermaid
 ---
 title: state machine Quiz
 ---
 stateDiagram-v2
-    state entry_choice <<choice>>
-    [*] --> entry_choice
-    entry_choice --> DRAFT : [teacher creates a class test]
-    entry_choice --> PUBLISHED : [child finished a chapter, class post-test on, none yet]
+    [*] --> DRAFT : create
     DRAFT --> DRAFT : edit
     DRAFT --> [*] : delete
     DRAFT --> PUBLISHED : publish
     state PUBLISHED {
         [*] --> OPEN
-        OPEN --> HIDDEN : postTestOff [post-test]
-        HIDDEN --> OPEN : postTestOn
         OPEN --> OPEN : submit [once per child]
     }
     PUBLISHED --> CLOSED : when(due date passed)
     CLOSED --> [*]
 ```
 
-`entry_choice` is the unnamed choice pseudostate (diamond) of the draw.io figure; Mermaid needs an identifier for it.
 The draw.io figure has two final pseudostates (after `delete` and after CLOSED); Mermaid draws every top-level `[*]`
 target as one node, which is equivalent in UML (final states in the same region mean the same thing).
 

@@ -70,12 +70,4 @@ public interface ArchiveItemRepository extends JpaRepository<ArchiveItem, UUID> 
     /** Bản có bé đang hoặc đã chơi: tính lại lượt chơi cần đúng nội dung và ảnh của bản đó nên không bao giờ cất. */
     @Query("select distinct g.release.id from GameRun g")
     List<UUID> releaseIdsWithRuns();
-
-    /** Lần cuối nhận lô chơi (bản 1) theo bản phát hành — một bản còn người chơi thì chưa đếm. */
-    @Query("select c.buildVersion, max(c.receivedAt) from ChoiceEvent c where c.buildVersion is not null group by c.buildVersion")
-    List<Object[]> lastChoiceEventByVersion();
-
-    /** Như trên cho lô bản 2 (PickEvent). */
-    @Query("select p.buildVersion, max(p.receivedAt) from PickEvent p where p.buildVersion is not null group by p.buildVersion")
-    List<Object[]> lastPickEventByVersion();
 }

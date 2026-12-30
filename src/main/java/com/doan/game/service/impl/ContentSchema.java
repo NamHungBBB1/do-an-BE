@@ -54,12 +54,6 @@ public class ContentSchema {
         return GameRunService.FORMAT.equals(chapter.path("format").asText());
     }
 
-    /** Nhóm quyết định của cảnh trong game CŨ. Chỉ còn PlayServiceImpl / PlayBatchV2 gọi; gỡ cùng hai lớp đó. */
-    public static String choiceGroupOf(JsonNode scene) {
-        String group = scene.path("choiceGroup").asText("");
-        return group.isBlank() ? scene.path("id").asText() : group;
-    }
-
     /** Sai kiểu dữ liệu → 400 / 1001 kèm đường dẫn. Trường lạ và khuôn khác days-1 không kiểm ở đây ({@link #check} báo lỗi). */
     public void requireShape(JsonNode chapter) {
         if (chapter == null || !chapter.isObject()) throw wrongType("content", "phải là JSON object của một chương");

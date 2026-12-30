@@ -31,10 +31,7 @@ public interface LearnerSlotRepository extends JpaRepository<LearnerSlot, UUID> 
     boolean existsByCode(String code);
 
     /**
-     * Khoá dòng slot (SELECT ... FOR UPDATE) khi nhận lô chơi: FE gửi lại khi timeout trong lúc lô
-     * đầu còn đang xử lý → hai request cùng thấy chaptersDone chưa có chương này rồi cùng chèn,
-     * lô sau đụng UNIQUE thành 500. Khoá theo slot để tuần tự hoá. Mẫu có sẵn:
-     * LearnerGroupRepository.lockById (Kidz góp ý review 12/10).
+     * Khoá dòng slot (SELECT ... FOR UPDATE) khi bé bấm chọn, nộp bài, hoặc người lớn đổi món: hai request cùng lúc đi tuần tự.
      */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select s from LearnerSlot s where s.id = :id")

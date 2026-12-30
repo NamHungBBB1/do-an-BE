@@ -60,7 +60,7 @@ public class SlotController {
         return ApiResponse.ok(slotService.renameSlot(UUID.fromString(jwt.getSubject()), id, req));
     }
 
-    /** Xoá ẩn danh: WIPED — bỏ tên, PIN, cá nhân hoá, badge; giữ mã + dòng + kết quả học cho báo cáo. */
+    /** Xoá ẩn danh: WIPED — bỏ tên, PIN, món mục tiêu, badge; giữ mã + dòng + kết quả học cho báo cáo. */
     @DeleteMapping("/{id}")
     public ApiResponse<Void> wipeSlot(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id) {
         slotService.wipeSlot(UUID.fromString(jwt.getSubject()), id);

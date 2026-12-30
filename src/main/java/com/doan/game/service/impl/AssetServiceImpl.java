@@ -9,7 +9,6 @@ import com.doan.game.entity.ArchiveItem;
 import com.doan.game.entity.Asset;
 import com.doan.game.entity.Chapter;
 import com.doan.game.entity.GameRelease;
-import com.doan.game.entity.ReleaseChapter;
 import com.doan.game.enums.ArchiveKind;
 import com.doan.game.enums.AssetKind;
 import com.doan.game.enums.DraftStatus;
@@ -275,24 +274,22 @@ public class AssetServiceImpl implements AssetService {
 
     /**
      * Tập "đang dùng" của vòng đời lưu trữ (27/11): như {@link #usageIndex()} nhưng bỏ các bản phát hành đã lưu trữ, và tính cả
-     * giọng biến thể đã đóng băng (personalization.voiceReady) — câu cá nhân hoá chỉ có giọng sau khi ghép nên đường dẫn không
-     * nằm trong JSON; bỏ sót là giọng bé đang nghe bị coi là mồ côi. Nháp mới nhất chưa phát hành: tính mọi giọng nó sẽ cần.
+     * giọng mà nháp mới nhất chưa phát hành sẽ cần: giọng sinh sau lần lưu nháp chưa nằm trong JSON.
      */
     public Map<String, List<AssetUsageResponse>> usageIndexForArchive(Set<String> archivedVersions) {
         return usageIndex(archivedVersions, true);
     }
 
-    /** Mọi tệp một bản phát hành trỏ tới (cả giọng biến thể) — khôi phục bản thì kéo các tệp này về. */
+    /** Mọi tệp một bản phát hành trỏ tới — khôi phục bản thì kéo các tệp này về. */
     public Set<String> releaseFiles(GameRelease release) {
         Set<String> out = new LinkedHashSet<>();
         for (ChapterRefs c : frozenRefs.computeIfAbsent(release.getId(), this::refsOfRelease)) {
             out.addAll(c.refs().keySet());
-            out.addAll(c.voiceReady().keySet());
         }
         return out;
     }
 
-    private Map<String, List<AssetUsageResponse>> usageIndex(Set<String> skipVersions, boolean withVoiceReady) {
+    private Map<String, List<AssetUsageResponse>> usageIndex(Set<String> skipVersions, boolean withDraftVoice) {
         Map<String, Map<String, Usage>> acc = new LinkedHashMap<>();
         UUID currentId = releaseRepo.findFirstByIsCurrentTrue().map(GameRelease::getId).orElse(null);
         for (GameRelease r : releaseRepo.findAll()) {
@@ -303,9 +300,6 @@ public class AssetServiceImpl implements AssetService {
             // Cache theo id bản vẫn đúng khi bản được lưu trữ / khôi phục: JSON không đổi, chỉ khác có tính bản đó hay không.
             for (ChapterRefs c : frozenRefs.computeIfAbsent(r.getId(), this::refsOfRelease)) {
                 add(acc, c.refs(), c.chapter(), where, r.getVersion());
-                if (withVoiceReady) {
-                    add(acc, c.voiceReady(), c.chapter(), where, r.getVersion());
-                }
             }
         }
         for (Chapter c : chapterRepo.findAllByOrderByChapterNumberAsc()) {
@@ -314,7 +308,7 @@ public class AssetServiceImpl implements AssetService {
                     .filter(d -> d.getStatus() != DraftStatus.RELEASED)
                     .ifPresent(d -> {
                         add(acc, refs(d.getContent()), c.getCode(), "DRAFT", null);
-                        if (withVoiceReady) {
+                        if (withDraftVoice) {
                             add(acc, draftVoiceRefs(d.getContent()), c.getCode(), "DRAFT", null);
                         }
                     });
@@ -327,18 +321,18 @@ public class AssetServiceImpl implements AssetService {
     /** Bản phát hành đã đóng băng, không đổi nội dung: quét một lần rồi giữ (trước đây mỗi lần gọi quét lại mọi bản, ~5 giây). */
     private final Map<UUID, List<ChapterRefs>> frozenRefs = new ConcurrentHashMap<>();
 
-    private record ChapterRefs(String chapter, Map<String, Set<String>> refs, Map<String, Set<String>> voiceReady) {
+    private record ChapterRefs(String chapter, Map<String, Set<String>> refs) {
     }
 
     private List<ChapterRefs> refsOfRelease(UUID releaseId) {
         return releaseChapterRepo.findByRelease_IdOrderByChapter_ChapterNumberAsc(releaseId).stream()
-                .map(rc -> new ChapterRefs(rc.getChapter().getCode(), refs(rc.getContent()), voiceReadyRefs(rc.getContent())))
+                .map(rc -> new ChapterRefs(rc.getChapter().getCode(), refs(rc.getContent())))
                 .toList();
     }
 
     /**
-     * Mọi tệp giọng nháp sẽ cần (v/<khoá>.mp3 của mọi câu, mọi tổ hợp cá nhân hoá — đúng danh sách VoiceKeys dùng để sinh giọng).
-     * Câu có token chỉ có giọng sau khi ghép nên không nằm trong JSON nháp; bỏ sót là giọng sắp phát hành bị coi là mồ côi.
+     * Mọi tệp giọng nháp sẽ cần (v/<khoá>.mp3 của mọi câu — đúng danh sách VoiceKeys dùng để sinh giọng). Giọng sinh sau lần
+     * lưu nháp chưa nằm trong JSON; bỏ sót là giọng sắp phát hành bị coi là mồ côi.
      */
     private Map<String, Set<String>> draftVoiceRefs(String json) {
         Map<String, Set<String>> out = new LinkedHashMap<>();
@@ -351,20 +345,6 @@ public class AssetServiceImpl implements AssetService {
             }
         } catch (IOException e) {
             log.warn("JSON nháp hỏng, bỏ qua giọng: {}", e.getMessage());
-        }
-        return out;
-    }
-
-    /** Giọng biến thể đóng băng của một chương (v/<khoá>.mp3, không gắn cảnh); rỗng với chương không cá nhân hoá. */
-    private Map<String, Set<String>> voiceReadyRefs(String json) {
-        Map<String, Set<String>> out = new LinkedHashMap<>();
-        if (json == null || !json.contains("\"voiceReady\"")) {
-            return out;
-        }
-        try {
-            ArchivePolicy.voiceReadyPaths(objectMapper.readTree(json)).forEach(p -> out.put(p, Set.of()));
-        } catch (IOException e) {
-            log.warn("JSON bản phát hành hỏng, bỏ qua voiceReady: {}", e.getMessage());
         }
         return out;
     }

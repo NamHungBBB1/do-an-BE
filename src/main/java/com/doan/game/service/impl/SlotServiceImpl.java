@@ -302,7 +302,7 @@ public class SlotServiceImpl implements SlotService {
     }
 
     /**
-     * Xoá slot = ẨN DANH HOÁ THẬT (Q14, 18/11/2026): bỏ tên, PIN, cá nhân hoá, badge — dữ liệu trẻ em
+     * Xoá slot = ẨN DANH HOÁ THẬT (Q14, 18/11/2026): bỏ tên, PIN, món mục tiêu, badge — dữ liệu trẻ em
      * phải xoá được theo luật. GIỮ {@code code} trong DB để mã cũ không cấp lại cho bé khác (login tra
      * ra WIPED → 3007). Giữ dòng + 8 bảng kết quả học, nên báo cáo cũ vẫn đủ số, chỉ mất danh tính.
      *
@@ -321,7 +321,6 @@ public class SlotServiceImpl implements SlotService {
         slot.setWipedAt(Instant.now(clock));
         slot.setDisplayName(null);
         slot.setPinHash(null);
-        slot.setPersonalization(null);   // khảo sát cá nhân hoá là dữ liệu của trẻ (spec 11/11)
         slot.setGoalName(null);          // tên món người lớn gõ, có thể chứa tên bé
         slot.setBadge(null);             // badge là nhãn của trẻ, không phải số liệu báo cáo
         slot.setTokenVersion(version + 1);

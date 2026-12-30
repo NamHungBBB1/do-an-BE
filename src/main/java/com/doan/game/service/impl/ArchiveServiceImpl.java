@@ -289,7 +289,6 @@ public class ArchiveServiceImpl implements ArchiveService {
         int archivedReleases = 0;
         List<GameRelease> releases = releaseRepo.findAllByOrderByReleasedAtDesc();
         Set<UUID> window = releaseWindow(releases, v.keepReleases());
-        Map<String, Instant> lastPlay = lastPlayByVersion();
         for (GameRelease r : releases) {
             ArchiveItem row = releaseRows.remove(r.getVersion());
             if (window.contains(r.getId())) {
@@ -300,15 +299,10 @@ public class ArchiveServiceImpl implements ArchiveService {
                 }
                 continue;
             }
-            Instant played = lastPlay.get(r.getVersion());
             if (row == null) {
-                row = newRow(ArchiveKind.RELEASE, r.getVersion(), releaseCountdownFrom(null, played, now), null, v);
+                row = newRow(ArchiveKind.RELEASE, r.getVersion(), now, null, v);
                 policy.log(row, ArchiveAction.COUNT_START, null, null);
                 started[0]++;
-            } else if (row.getState() == ArchiveState.COUNTING && played != null && played.isAfter(row.getCountdownFrom())) {
-                // Còn trẻ gửi lô chơi của bản này: đồng hồ tính từ lô mới nhất.
-                row.setCountdownFrom(played);
-                row.setDueAt(played.plus(v.countdown(ArchiveKind.RELEASE)));
             }
             if (row.getState() == ArchiveState.COUNTING && !row.getDueAt().isAfter(now)
                     && policy.mode() == ArchivePolicy.Mode.ON) {
@@ -403,24 +397,6 @@ public class ArchiveServiceImpl implements ArchiveService {
         releaseRepo.findFirstByIsCurrentTrue().ifPresent(c -> window.add(c.getId()));
         window.addAll(itemRepo.releaseIdsWithRuns());
         return window;
-    }
-
-    /** Bản mới vào diện đếm: từ lô chơi mới nhất nếu lô đó ở tương lai (giờ máy trẻ lệch), không thì từ lúc gom. */
-    private static Instant releaseCountdownFrom(Instant current, Instant played, Instant now) {
-        Instant base = current != null ? current : now;
-        return played != null && played.isAfter(base) ? played : base;
-    }
-
-    private Map<String, Instant> lastPlayByVersion() {
-        Map<String, Instant> out = new HashMap<>();
-        List<Object[]> all = new ArrayList<>(itemRepo.lastChoiceEventByVersion());
-        all.addAll(itemRepo.lastPickEventByVersion());
-        for (Object[] r : all) {
-            if (r[0] != null && r[1] != null) {
-                out.merge((String) r[0], (Instant) r[1], (a, b) -> a.isAfter(b) ? a : b);
-            }
-        }
-        return out;
     }
 
     private ArchiveItem newRow(ArchiveKind kind, String ref, Instant from, Long size, ArchiveSettingValues v) {
@@ -676,15 +652,13 @@ public class ArchiveServiceImpl implements ArchiveService {
         }
         List<GameRelease> releases = releaseRepo.findAllByOrderByReleasedAtDesc();
         Set<UUID> window = releaseWindow(releases, v.keepReleases());
-        Map<String, Instant> lastPlay = lastPlayByVersion();
         for (GameRelease rel : releases) {
             if (window.contains(rel.getId())) {
                 continue;
             }
             ArchiveItem row = releaseRows.get(rel.getVersion());
             if (row == null || (row.getState() == ArchiveState.COUNTING && row.getCountdownFrom() != null)) {
-                add.accept(ArchiveKind.RELEASE, releaseCountdownFrom(row == null ? null : row.getCountdownFrom(),
-                        lastPlay.get(rel.getVersion()), now));
+                add.accept(ArchiveKind.RELEASE, row == null ? now : row.getCountdownFrom());
             }
         }
         return new ArchiveSettingsPreviewResponse(count[0], count[1]);

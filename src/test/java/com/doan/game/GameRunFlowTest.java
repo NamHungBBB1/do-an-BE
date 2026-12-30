@@ -29,6 +29,7 @@ class GameRunFlowTest extends GameFlowBase {
         assertThat(pick(0, "D01_WORK", "MOM").code()).as("chưa bắt đầu mà bấm").isEqualTo(7005);
 
         Reply at = child(post("/api/play/run"));
+        assertThat(child(get("/api/learner/dashboard")).result().path("progress").path("day").asInt()).isEqualTo(1);
         assertThat(at.result().path("goalName").asText()).isEqualTo("Đôi giày đá banh");
         assertThat(at.result().path("preload")).isNotEmpty();
         assertThat(at.result().toString()).doesNotContain("ASSET_BASE");
@@ -46,6 +47,10 @@ class GameRunFlowTest extends GameFlowBase {
         var run = runs.findBySlot_Id(slot.getId()).orElseThrow();
         assertThat(run.getCurrentDay()).isEqualTo(14);
         assertThat(run.getFinishedAt()).isNotNull();
+        JsonNode progress = child(get("/api/learner/dashboard")).result().path("progress");
+        assertThat(progress.path("day").asInt()).isEqualTo(14);
+        assertThat(progress.path("finished").asBoolean()).isTrue();
+        assertThat(progress.path("lastPlayedAt").isNull()).isFalse();
         assertThat(choices.findByRun_IdOrderByStep(run.getId())).hasSize(at.result().path("step").asInt());
         assertThat(pick(at.result().path("step").asInt(), "D14_AGAIN", "SAME").code()).as("xong rồi còn bấm").isEqualTo(7005);
         assertThat(archive.releaseIdsWithRuns()).contains(run.getRelease().getId());

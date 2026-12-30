@@ -15,7 +15,7 @@ import com.doan.game.entity.AccountRole;
 import com.doan.game.entity.Credential;
 import com.doan.game.entity.Entitlement;
 import com.doan.game.entity.LearnerSlot;
-import com.doan.game.entity.RunState;
+import com.doan.game.entity.GameRun;
 import com.doan.game.entity.RoleGrantLog;
 import com.doan.game.enums.PlanKind;
 import com.doan.game.enums.Role;
@@ -27,7 +27,7 @@ import com.doan.game.repository.CredentialRepository;
 import com.doan.game.repository.EntitlementRepository;
 import com.doan.game.repository.LearnerGroupRepository;
 import com.doan.game.repository.LearnerSlotRepository;
-import com.doan.game.repository.RunStateRepository;
+import com.doan.game.repository.GameRunRepository;
 import com.doan.game.repository.RoleGrantLogRepository;
 import com.doan.game.repository.TransactionRepository;
 import com.doan.game.mapper.AccountMapper;
@@ -85,7 +85,7 @@ public class AdminServiceImpl implements AdminService {
     private final TransactionRepository transactionRepo;
     private final LearnerGroupRepository groupRepo;
     private final LearnerSlotRepository slotRepo;
-    private final RunStateRepository runStateRepo;
+    private final GameRunRepository gameRunRepo;
     private final CredentialRepository credentialRepo;
     private final EntitlementService entitlementService;
     private final Clock clock;
@@ -182,20 +182,20 @@ public class AdminServiceImpl implements AdminService {
         }
         Instant now = Instant.now(clock);
         List<LearnerSlot> slotRows = slotRepo.findAllByOwnerIds(ids);
-        Map<UUID, RunState> runs = new HashMap<>();
+        Map<UUID, GameRun> runs = new HashMap<>();
         if (!slotRows.isEmpty()) {
-            runStateRepo.findBySlot_IdIn(slotRows.stream().map(LearnerSlot::getId).toList())
+            gameRunRepo.findBySlot_IdIn(slotRows.stream().map(LearnerSlot::getId).toList())
                     .forEach(r -> runs.put(r.getSlot().getId(), r));
         }
         Map<UUID, List<AdminSlotResponse>> slots = new HashMap<>();
         for (LearnerSlot s : slotRows) {
-            RunState run = runs.get(s.getId());
+            GameRun run = runs.get(s.getId());
             // Không tên, không mã đăng nhập, không huy hiệu: admin chỉ cần biết tài khoản có bao nhiêu slot, ở nhóm nào, trạng thái gì.
             slots.computeIfAbsent(s.getGroup().getOwner().getId(), k -> new ArrayList<>()).add(new AdminSlotResponse(
                     s.getId(), s.getGroup().getId(), String.valueOf(s.getGroup().getContext()), String.valueOf(s.getStatus()),
                     s.getLockedUntil() != null && s.getLockedUntil().isAfter(now), s.getCreatedAt(),
-                    run == null ? List.of() : ChaptersDone.parse(run.getChaptersDone()),
-                    run == null ? null : run.getAttemptIndex(), run == null ? null : run.getUpdatedAt()));
+                    run == null ? null : run.getCurrentDay(),
+                    run != null && run.getFinishedAt() != null, run == null ? null : run.getLastPlayedAt()));
         }
         return PageResponse.of(pageResult, accounts.stream().map(a -> new AdminAccountResponse(a.getId(), a.getEmail(), a.getDisplayName(),
                 plans.getOrDefault(a.getId(), List.of()).stream().sorted().toList(),

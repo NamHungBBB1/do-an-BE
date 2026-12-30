@@ -11,7 +11,6 @@ import com.doan.game.entity.Quiz;
 import com.doan.game.entity.QuizAnswer;
 import com.doan.game.entity.QuizAttempt;
 import com.doan.game.entity.QuizResult;
-import com.doan.game.entity.RunState;
 import com.doan.game.enums.EntitlementSource;
 import com.doan.game.enums.LearningContext;
 import com.doan.game.enums.PlanKind;
@@ -19,10 +18,7 @@ import com.doan.game.enums.Role;
 import com.doan.game.enums.SlotStatus;
 import com.doan.game.repository.AccountRepository;
 import com.doan.game.repository.AccountRoleRepository;
-import com.doan.game.repository.ChapterDraftRepository;
-import com.doan.game.repository.ChapterRepository;
 import com.doan.game.repository.EntitlementRepository;
-import com.doan.game.repository.GameReleaseRepository;
 import com.doan.game.repository.LearnerGroupRepository;
 import com.doan.game.repository.LearnerSlotRepository;
 import com.doan.game.repository.QuestionRepository;
@@ -30,8 +26,6 @@ import com.doan.game.repository.QuizAnswerRepository;
 import com.doan.game.repository.QuizAttemptRepository;
 import com.doan.game.repository.QuizRepository;
 import com.doan.game.repository.QuizResultRepository;
-import com.doan.game.repository.ReleaseChapterRepository;
-import com.doan.game.repository.RunStateRepository;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -102,11 +96,6 @@ class QuizV3FlowTest {
     @Autowired QuizAttemptRepository attemptRepo;
     @Autowired QuizResultRepository quizResultRepo;
     @Autowired QuizAnswerRepository quizAnswerRepo;
-    @Autowired RunStateRepository runStateRepo;
-    @Autowired ReleaseChapterRepository releaseChapterRepo;
-    @Autowired GameReleaseRepository releaseRepo;
-    @Autowired ChapterDraftRepository draftRepo;
-    @Autowired ChapterRepository chapterRepo;
 
     @BeforeEach
     void resetClock() {
@@ -471,7 +460,6 @@ class QuizV3FlowTest {
     /** Lượt quá giờ được chốt khi giáo viên mở kết quả đề; danh sách đề thấy ngay. */
     @Test
     void expiredAttemptFinalisedOnResultsAndListPaths() throws Exception {
-        ensureRelease();
         Account teacher = adult("v3baocao", PlanKind.TEACHER);
         LearnerGroup room = classGroup(teacher);
         Question q = poolQuestion(2, 0, true);
@@ -639,73 +627,6 @@ class QuizV3FlowTest {
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value(1001));
     }
 
-    // ------------------------------------------------------------------ 9. hậu trắc gia đình
-    /** Phụ huynh gói PARENT bật → bé xong chương → thấy hậu trắc, làm qua lượt làm → báo cáo có khối quizzes; thiếu gói → 3005; giáo viên bật FAMILY người khác → 3004; nhóm đóng → 8008. */
-    @Test
-    void familyPostTest() throws Exception {
-        ensureRelease();
-        Account parent = adult("v3phuhuynh", PlanKind.PARENT);
-        LearnerGroup family = group(parent, LearningContext.FAMILY);
-        LearnerSlot kid = slot(family, "Be An");
-        Account teacher = adult("v3gvkhac", PlanKind.TEACHER);
-
-        mvc.perform(postTest(teacher, family, true))
-                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value(3004));
-        mvc.perform(postTest(parent, family, true)).andExpect(status().isOk());
-
-        Question c8a = poolQuestion(3, 0, false);
-        c8a.setChapter(8);
-        questionRepo.save(c8a);
-        int chapterEight = questionRepo.findByChapterAndRetiredAtIsNullOrderByExternalIdAsc(8).size();
-        assertThat(result(mvc.perform(get("/api/learner/quizzes").with(as(kid)))).path("pending")).isEmpty();
-        finishChapter(kid, 8);
-
-        JsonNode pending = result(mvc.perform(get("/api/learner/quizzes").with(as(kid)))).path("pending");
-        assertThat(pending).hasSize(1);
-        assertThat(pending.get(0).path("kind").asText()).isEqualTo("POST_TEST");
-        assertThat(pending.get(0).path("chapter").asInt()).isEqualTo(8);
-        String postTestId = pending.get(0).path("id").asText();
-        // 25/11: chủ nhóm xem đề hậu trắc — có câu, KHÔNG có đáp án (kho câu hậu trắc dùng chung mọi nhóm).
-        JsonNode postTestDetail = result(mvc.perform(get("/api/quizzes/" + postTestId).with(as(parent)))
-                .andExpect(status().isOk()));
-        assertThat(postTestDetail.path("questions")).hasSize(chapterEight);
-        postTestDetail.path("questions").forEach(n -> assertThat(n.hasNonNull("correctIndex")).isFalse());
-        JsonNode opened = result(mvc.perform(post("/api/learner/quizzes/" + postTestId + "/attempts").with(as(kid)))
-                .andExpect(status().isOk()));
-        assertThat(opened.path("kind").asText()).isEqualTo("POST_TEST");
-        assertThat(opened.path("deadlineAt").isNull()).isTrue();
-        assertThat(opened.path("questions")).hasSize(chapterEight);
-        UUID attemptId = UUID.fromString(opened.path("attemptId").asText());
-        mvc.perform(post("/api/learner/quizzes/" + postTestId + "/submit").with(as(kid))
-                        .contentType(MediaType.APPLICATION_JSON).content("{\"answers\":[]}"))
-                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value(8010));
-        JsonNode submitted = result(mvc.perform(post("/api/learner/attempts/" + attemptId + "/submit").with(as(kid))));
-        assertThat(submitted.path("review")).hasSize(chapterEight);   // hậu trắc: đúng / sai ngay khi nộp
-        mvc.perform(post("/api/learner/quizzes/" + postTestId + "/attempts").with(as(kid)))
-                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value(8005));
-
-        mvc.perform(get("/api/learner/dashboard").with(as(kid)))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.result.quizzes.completed.length()").value(1));
-        // Phụ huynh xem từng câu của bé như giáo viên.
-        mvc.perform(get("/api/quizzes/" + postTestId + "/results/" + kid.getId()).with(as(parent)))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.result.paper.length()").value(chapterEight));
-
-        // Hết gói PARENT: bật → 3005, tắt → 200. Nhóm đã đóng → 8008.
-        entitlementRepo.deleteAll(entitlementRepo.findAll().stream()
-                .filter(e -> e.getAccount().getId().equals(parent.getId())).toList());
-        mvc.perform(postTest(parent, family, false)).andExpect(status().isOk());
-        mvc.perform(postTest(parent, family, true))
-                .andExpect(status().isPaymentRequired()).andExpect(jsonPath("$.code").value(3005));
-        LearnerGroup closed = groupRepo.findById(family.getId()).orElseThrow();
-        closed.setClosedAt(START);
-        closed.setOpenContext(null);
-        groupRepo.save(closed);
-        mvc.perform(postTest(parent, family, false))
-                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value(8008));
-    }
-
     // ------------------------------------------------------------------ 10. mở cùng lúc
     /** Hai lần mở cùng lúc (khoá dòng slot) chỉ ra một lượt. */
     @Test
@@ -797,30 +718,6 @@ class QuizV3FlowTest {
         return questionRepo.save(question);
     }
 
-    private void finishChapter(LearnerSlot slot, int chapter) {
-        RunState run = runStateRepo.findBySlot_Id(slot.getId()).orElseGet(RunState::new);
-        run.setSlot(slot);
-        run.setChaptersDone("[" + chapter + "]");
-        run.setAttemptIndex(1);
-        run.setUpdatedAt(START);
-        runStateRepo.save(run);
-    }
-
-    /** Báo cáo slot cần một bản phát hành hiện hành — chỉ phát khi DB chung chưa có (không đè bản của lớp test khác). */
-    private void ensureRelease() throws Exception {
-        if (releaseRepo.findFirstByIsCurrentTrue().isEmpty()) {
-            ContentTestSupport.publishFresh(mvc, admin(), new ContentTestSupport.Repos(
-                    releaseChapterRepo, releaseRepo, draftRepo, chapterRepo), Map.of("CH01", """
-                    {"id":"chapter-1","title":"Chuong 1 cho quiz v3","version":"1.0.0",
-                     "initialStats":{"SAVING":50,"HAPPINESS":50},
-                     "sprites":{"MOM":{"neutral":"{{ASSET_BASE}}/a/abc.webp"}},
-                     "scenes":[{"id":"intro1","type":"dialogue","background":"{{ASSET_BASE}}/a/bg1.webp",
-                                "text":"Chao","nextSceneId":"end1"},{"id":"end1","type":"ending"}],
-                     "endingRules":{"priorityOrder":["x"],"endings":[]}}
-                    """), "quiz v3 test");
-        }
-    }
-
     private RequestPostProcessor admin() {
         Account a = new Account();
         a.setEmail("v3-admin-" + System.nanoTime() + "@test.local");
@@ -863,11 +760,6 @@ class QuizV3FlowTest {
         mvc.perform(post("/api/quizzes/" + quizId + "/publish").with(as(teacher))).andExpect(status().isOk());
     }
 
-    private org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder postTest(
-            Account caller, LearnerGroup group, boolean enabled) {
-        return post("/api/groups/" + group.getId() + "/post-test").with(as(caller))
-                .contentType(MediaType.APPLICATION_JSON).content("{\"enabled\":" + enabled + "}");
-    }
 
     private ResultActions saveAnswer(LearnerSlot slot, UUID attemptId, int pos, int choice, Integer leaveCount)
             throws Exception {

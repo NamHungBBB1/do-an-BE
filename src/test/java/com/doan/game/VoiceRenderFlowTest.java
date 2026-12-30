@@ -53,7 +53,6 @@ class VoiceRenderFlowTest {
     private static final String WK = "X-Voice-Worker-Key";
 
     @Autowired MockMvc mvc;
-    @Autowired com.doan.game.service.ContentService contentService;
     @Autowired AccountRepository accountRepo;
     @Autowired AccountRoleRepository accountRoleRepo;
     @Autowired VoiceClipRepository clipRepo;
@@ -315,15 +314,14 @@ class VoiceRenderFlowTest {
                 .andExpect(jsonPath("$.result.lines").value(1));   // chỉ còn s2 (= s4)
     }
 
-    /** Ca 5: phát hành chương cá nhân hoá có câu file → voiceReady chứa h, bản công khai có voiceUrl tới bản thu. */
+    /** Ca 5: phát hành chương có câu file → bản đóng băng có voiceUrl tới bản thu. */
     @Test
-    void personalizedReleaseFreezesUploadedRecording() throws Exception {
+    void releaseFreezesUploadedRecording() throws Exception {
         RequestPostProcessor editor = as(Role.ADMIN, "SCOPE_ADMIN");
         String ch = """
-                {"id":"chapter-1","title":"Ca nhan hoa","version":"2.0.0","initialStats":{"SAVING":50},
-                 "personalization":{"tokens":{"item":{"default":"chiếc tai nghe","interest:SPORT":"đôi giày"}}},
+                {"id":"chapter-1","title":"Ban thu","version":"2.0.0","initialStats":{"SAVING":50},
                  "scenes":[
-                   {"id":"s1","type":"dialogue","speakerId":"AN","text":"Mình muốn {{item}} quá!"%s,"nextSceneId":"end"},
+                   {"id":"s1","type":"dialogue","speakerId":"AN","text":"Mình muốn đôi giày quá!"%s,"nextSceneId":"end"},
                    {"id":"end","type":"ending"}
                  ],
                  "endingRules":{"priorityOrder":["x"],"endings":[]}}
@@ -335,12 +333,10 @@ class VoiceRenderFlowTest {
         mvc.perform(multipart("/api/studio/chapters/CH01/voice/files").file(new MockMultipartFile("file", "x.mp3", "audio/mpeg", mp3))
                 .param("sceneId", "s1").with(editor)).andExpect(status().isOk());
         var repos = new ContentTestSupport.Repos(releaseChapterRepo, releaseRepo, draftRepo, chapterRepo);
-        String v = ContentTestSupport.publishFresh(mvc, editor, repos,
+        ContentTestSupport.publishFresh(mvc, editor, repos,
                 java.util.Map.of("CH01", ch.formatted(",\"voice\":\"file:" + h + "\"")), "ban thu");
         JsonNode frozen = om.readTree(releaseChapterRepo.findAll().get(0).getContent());
-        assertThat(VoiceKeys.frozenReady(frozen)).as("personalization.voiceReady").contains(h);
-        assertThat(contentService.releaseChapterFor(v, "CH01", java.util.Map.of()).path("scenes").get(0).path("voiceUrl").asText())
-                .endsWith("/v/" + h + ".mp3");
+        assertThat(frozen.path("scenes").get(0).path("voiceUrl").asText()).endsWith("/v/" + h + ".mp3");
     }
 
     /** Giọng máy đã có (chỉ dòng DB — readyKeys không đọc đĩa). */
