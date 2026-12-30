@@ -381,10 +381,11 @@ public class ContentServiceImpl implements ContentService {
         JsonNode published = releaseRepo.findFirstByIsCurrentTrue()
                 .flatMap(r -> releaseChapterRepo.findByRelease_IdAndChapter_Code(r.getId(), code))
                 .map(rc -> parse(rc.getContent().replace(ASSET_PLACEHOLDER, assetBase), code)).orElse(null);
+        Map<String, JsonNode> game = workingGame();
         // Gắn giọng lúc đọc: câu vừa được máy sinh nộp có voiceUrl ngay, không cần lưu lại nháp.
         return new DraftContentResponse(toDraftSummary(d),
                 parse(voiceKeys.attachJson(d.getContent()).replace(ASSET_PLACEHOLDER, assetBase), code),
-                published, contentSchema.check(workingGame()));
+                published, contentSchema.check(game), SceneLinks.of(game, code));
     }
 
     @Override
