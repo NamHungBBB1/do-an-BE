@@ -3,6 +3,7 @@ package com.doan.game.service.impl;
 import com.doan.game.DTO.request.GameChoiceRequest;
 import com.doan.game.DTO.request.GameDemoRequest;
 import com.doan.game.DTO.response.GameRunResponse;
+import com.doan.game.DTO.response.GameWalletResponse;
 import com.doan.game.entity.GameChoice;
 import com.doan.game.entity.GameRelease;
 import com.doan.game.entity.GameRun;
@@ -102,6 +103,14 @@ public class GameRunService {
             return null;
         }
         return current(slot, run);
+    }
+
+    /** Ví xu; null khi chưa bắt đầu. */
+    @Transactional(readOnly = true)
+    public GameWalletResponse wallet(UUID slotId) {
+        LearnerSlot slot = requirePlayable(slotRepo.findById(slotId).orElse(null));
+        return runRepo.findBySlot_Id(slotId)
+                .map(run -> GamePlayer.wallet(content(run.getRelease()), choices(run), slot.getGoalName())).orElse(null);
     }
 
     @Transactional

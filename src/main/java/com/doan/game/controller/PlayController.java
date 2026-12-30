@@ -5,6 +5,7 @@ import com.doan.game.service.impl.GameRunService;
 import com.doan.game.DTO.request.GameChoiceRequest;
 import com.doan.game.DTO.request.GameDemoRequest;
 import com.doan.game.DTO.response.GameRunResponse;
+import com.doan.game.DTO.response.GameWalletResponse;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -41,6 +42,12 @@ public class PlayController {
     @GetMapping("/run")
     public ApiResponse<GameRunResponse> currentRun(@AuthenticationPrincipal Jwt jwt) {
         return ApiResponse.ok(gameRunService.current(currentSlotId(jwt)));
+    }
+
+    /** Ví xu của bé: số dư, món mục tiêu và từng lần xu đổi; result null khi chưa bắt đầu. */
+    @GetMapping("/wallet")
+    public ApiResponse<GameWalletResponse> wallet(@AuthenticationPrincipal Jwt jwt) {
+        return ApiResponse.ok(gameRunService.wallet(currentSlotId(jwt)));
     }
 
     /** Bé bấm một nút. Gửi lại y nguyên thì vô hại. */

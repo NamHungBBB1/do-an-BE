@@ -26,6 +26,7 @@ class GameRunFlowTest extends GameFlowBase {
     @Test
     void playsToTheLastNightAndNeverRestarts() throws Exception {
         assertThat(child(get("/api/play/run")).result().isMissingNode()).as("chưa bắt đầu").isTrue();
+        assertThat(child(get("/api/play/wallet")).result().isMissingNode()).as("chưa bắt đầu thì chưa có ví").isTrue();
         assertThat(pick(0, "D01_WORK", "MOM").code()).as("chưa bắt đầu mà bấm").isEqualTo(7005);
 
         Reply at = child(post("/api/play/run"));
@@ -42,6 +43,13 @@ class GameRunFlowTest extends GameFlowBase {
             assertThat(at.result().toString()).doesNotContain("\"signal\"", "\"measure\"", "\"when\"", "\"if\"");
         }
         assertThat(at.result().path("question").isNull()).isTrue();
+        JsonNode wallet = child(get("/api/play/wallet")).result();
+        int balance = 0;
+        for (JsonNode line : wallet.path("lines")) {
+            balance += line.path("amount").asInt();
+            assertThat(line.path("balanceAfter").asInt()).as("ngày " + line.path("day")).isEqualTo(balance);
+        }
+        assertThat(wallet.path("coins").asInt()).as("ví bằng tổng sổ").isEqualTo(balance).isEqualTo(at.result().path("coins").asInt());
         assertThat(child(get("/api/play/run")).result()).as("mở lại máy thấy y như cũ").isEqualTo(at.result());
         assertThat(child(post("/api/play/run")).result()).as("không có chơi lại").isEqualTo(at.result());
         var run = runs.findBySlot_Id(slot.getId()).orElseThrow();

@@ -1,5 +1,6 @@
 package com.doan.game.service.impl;
 
+import com.doan.game.DTO.response.GameWalletResponse;
 import com.doan.game.DTO.response.GameRunResponse;
 import com.doan.game.DTO.response.GameRunResponse.OptionView;
 import com.doan.game.DTO.response.GameRunResponse.Picture;
@@ -126,6 +127,7 @@ final class GamePlayer {
     private int step;
     private int coinsBefore;
     private List<PlayItem> play = new ArrayList<>();
+    private final List<GameWalletResponse.Line> ledger = new ArrayList<>();
     /** Chữ chèn vào lời ngoài coins / missing: daysLeft, ask, otherwise. */
     private Map<String, String> words = new HashMap<>();
 
@@ -165,6 +167,13 @@ final class GamePlayer {
         return new Posted(after.snapshot, new Choice(sceneId, optionId, after.evidence.get(step).coinsAfter, ms));
     }
 
+    /** Ví của bé: mọi lần xu đổi từ ngày 1 tới chỗ đang đứng, cũ trước. */
+    static GameWalletResponse wallet(Content content, List<Choice> choices, String goalName) {
+        GamePlayer player = new GamePlayer(content);
+        Snapshot at = player.replay(choices, x -> null).snapshot;
+        return new GameWalletResponse(goalName, player.goal, at.day, at.finished, at.coins, at.daysLeft, at.promises, player.ledger);
+    }
+
     private Replay replay(List<Choice> choices, Function<Snapshot, String> picker) {
         List<Evidence> evidence = new ArrayList<>();
         boolean drifted = false;
@@ -193,7 +202,7 @@ final class GamePlayer {
             List<JsonNode> offered = options.stream().filter(o -> GameEngine.canPick(o, run)).toList();
             words.put("daysLeft", String.valueOf(daysLeft(run.coins)));
             List<PlayItem> told = resolve(s.path("beats"), scene, run, null);
-            addCoins(scene.id, entries);
+            addCoins(scene, entries);
             play.addAll(told);
             if (!told.isEmpty()) {
                 PlayItem last = told.get(told.size() - 1);
@@ -251,7 +260,7 @@ final class GamePlayer {
             if (recall) rememberRecall(row.optionId);
             coinsBefore = before.coins;
             play = new ArrayList<>();
-            addCoins(scene.id, entries);
+            addCoins(scene, entries);
             play.addAll(resolve(option.path("result"), scene, run, paid));
         }
         if (step < choices.size()) {
@@ -418,8 +427,11 @@ final class GamePlayer {
         return GameEngine.test(cond, run, rules, paid);
     }
 
-    private void addCoins(String sceneId, List<Entry> entries) {
-        for (Entry e : entries) play.add(new PlayItem("COINS", sceneId, e.amount(), e.balanceAfter(), e.label(), null, null, null, null, null, null));
+    private void addCoins(Scene scene, List<Entry> entries) {
+        for (Entry e : entries) {
+            play.add(new PlayItem("COINS", scene.id, e.amount(), e.balanceAfter(), e.label(), null, null, null, null, null, null));
+            ledger.add(new GameWalletResponse.Line(scene.json.path("day").asInt(), e.amount(), e.balanceAfter(), e.label()));
+        }
     }
 
     private static List<String> texts(List<PlayItem> items) {
