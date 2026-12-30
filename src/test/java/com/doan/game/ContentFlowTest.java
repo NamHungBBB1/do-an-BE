@@ -301,7 +301,9 @@ class ContentFlowTest {
 
         saveAndApproveAll(admin, "Tốt");
         mvc.perform(get("/api/studio/chapters/CH01/draft").with(admin))
-                .andExpect(jsonPath("$.result.issues[?(@.level == 'ERROR')]").isEmpty());
+                .andExpect(jsonPath("$.result.issues[?(@.level == 'ERROR')]").isEmpty())
+                .andExpect(jsonPath("$.result.links.D01_TELL.dependsOn[0].id").value("D01_GIFT"))
+                .andExpect(jsonPath("$.result.links.D01_TELL.affects[?(@.id == 'D14_SECRET')].chapter").value("CH04"));
         ObjectNode bad = chapter("CH01", "Hỏng");
         bad.withObject("/scenes/0/beats/0/cases/0").put("text", " ");
         String scene = bad.at("/scenes/0/id").asText();
