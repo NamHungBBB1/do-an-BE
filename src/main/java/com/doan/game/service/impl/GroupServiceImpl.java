@@ -51,6 +51,7 @@ public class GroupServiceImpl implements GroupService {
 
     private final LearnerGroupRepository groupRepo;
     private final LearnerSlotRepository slotRepo;
+    private final com.doan.game.repository.GameRunRepository gameRunRepo;
     private final AccountRepository accountRepo;
     private final AccountRoleRepository accountRoleRepo;
     private final EntitlementService entitlementService;
@@ -188,9 +189,10 @@ public class GroupServiceImpl implements GroupService {
         LearnerGroup group = requireOwnedGroup(callerId, groupId);
         Instant now = Instant.now(clock);
         List<SlotResponse> result = new ArrayList<>();
+        java.util.Set<UUID> started = gameRunRepo.findStartedSlotIds(group.getId());
         for (LearnerSlot slot : slotRepo.findByGroup_IdOrderByCreatedAtAsc(group.getId())) {
             boolean locked = slot.getLockedUntil() != null && slot.getLockedUntil().isAfter(now);
-            result.add(SlotMapper.toResponse(slot, locked));
+            result.add(SlotMapper.toResponse(slot, locked, started.contains(slot.getId())));
         }
         return result;
     }

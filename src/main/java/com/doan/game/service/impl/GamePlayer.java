@@ -1,5 +1,11 @@
 package com.doan.game.service.impl;
 
+import com.doan.game.DTO.response.GameRunResponse;
+import com.doan.game.DTO.response.GameRunResponse.OptionView;
+import com.doan.game.DTO.response.GameRunResponse.Picture;
+import com.doan.game.DTO.response.GameRunResponse.PlayItem;
+import com.doan.game.DTO.response.GameRunResponse.PromiseView;
+import com.doan.game.DTO.response.GameRunResponse.Question;
 import com.doan.game.exception.AppException;
 import com.doan.game.exception.ErrorCode;
 import com.doan.game.service.impl.GameEngine.Entry;
@@ -11,6 +17,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -47,32 +54,30 @@ final class GamePlayer {
             }
             scenes.sort(Comparator.<Scene>comparingInt(s -> s.json.path("day").asInt()).thenComparingInt(s -> s.json.path("order").asInt()));
         }
+
+        private Content(List<Scene> scenes, JsonNode rules) {
+            this.scenes.addAll(scenes);
+            this.rules = rules;
+        }
+
+        /** Chỉ ngày 1, cho khách chơi thử. */
+        Content firstDay() {
+            return new Content(scenes.stream().filter(s -> s.json.path("day").asInt() == 1).toList(), rules);
+        }
     }
 
     /** Một lựa chọn đã nhận. {@code coinsAfter} chỉ để phát hiện tính lệch; {@code thinkMs} null là không đo được. */
     record Choice(String sceneId, String optionId, Integer coinsAfter, Integer thinkMs) {
     }
 
-    record Picture(String art, List<JsonNode> cast) {
-    }
+    /** Chỗ đang đứng: khối trả cho bé, chưa có tên món mục tiêu. */
+    record Snapshot(int step, int day, String chapter, int coinsBefore, int coins, int daysLeft, List<PlayItem> play,
+                    List<PromiseView> promises, boolean finished, Question question, List<String> preload) {
 
-    /** {@code type} COINS dùng amount, balanceAfter, label; BEAT dùng các trường còn lại. */
-    record PlayItem(String type, String sceneId, Integer amount, Integer balanceAfter, String label,
-                    Integer day, String period, String art, String speaker, String text, List<JsonNode> cast) {
-    }
-
-    record OptionView(String id, String text, String think, Picture picture, int price, int goalDelayDays) {
-    }
-
-    record Question(String sceneId, String text, List<OptionView> options) {
-    }
-
-    record PromiseView(String label, String direction, int amount) {
-    }
-
-    /** Thứ bé được thấy: không có điều kiện, mã đo hay cảnh sắp tới. */
-    record View(int step, int day, String chapter, int coinsBefore, int coins, int daysLeft, List<PlayItem> play,
-                List<PromiseView> promises, boolean finished, Question question) {
+        GameRunResponse toResponse(String goalName) {
+            return new GameRunResponse(goalName, step, day, chapter, finished, coinsBefore, coins, daysLeft, promises, play, question,
+                    preload);
+        }
     }
 
     record OptionText(String id, String text) {
@@ -89,11 +94,11 @@ final class GamePlayer {
     }
 
     /** {@code drifted}: số xu tính lại khác số đã ghi ở ít nhất một bước (bé vẫn chơi tiếp theo số tính lại). */
-    record Replay(View view, List<Evidence> evidence, boolean drifted) {
+    record Replay(Snapshot snapshot, List<Evidence> evidence, boolean drifted) {
     }
 
     /** {@code saved} là dòng cần ghi thêm; null khi đây là lần gửi lại của dòng vừa ghi. */
-    record Posted(View view, Choice saved) {
+    record Posted(Snapshot snapshot, Choice saved) {
     }
 
     private final Content content;
@@ -121,18 +126,18 @@ final class GamePlayer {
 
     /** Nhận một lựa chọn. Không sửa {@code choices}; người gọi ghi {@link Posted#saved()} trong cùng transaction. */
     static Posted choose(Content content, List<Choice> choices, int step, String sceneId, String optionId, Integer thinkMs) {
-        View now = replay(content, choices).view;
+        Snapshot now = replay(content, choices).snapshot;
         if (!choices.isEmpty() && step == choices.size() - 1) {
             Choice last = choices.get(step);
             if (last.sceneId.equals(sceneId) && last.optionId.equals(optionId)) return new Posted(now, null);
         }
-        if (now.finished || step != choices.size() || !now.question.sceneId.equals(sceneId)) throw new AppException(ErrorCode.PLAY_OUT_OF_SYNC);
-        if (now.question.options.stream().noneMatch(o -> o.id.equals(optionId))) throw new AppException(ErrorCode.PLAY_OPTION_UNAVAILABLE);
+        if (now.finished || step != choices.size() || !now.question.sceneId().equals(sceneId)) throw new AppException(ErrorCode.PLAY_OUT_OF_SYNC);
+        if (now.question.options().stream().noneMatch(o -> o.id().equals(optionId))) throw new AppException(ErrorCode.PLAY_OPTION_UNAVAILABLE);
         Integer ms = thinkMs != null && thinkMs >= 0 ? thinkMs : null; // số âm là đồng hồ máy bé sai
         List<Choice> next = new ArrayList<>(choices);
         next.add(new Choice(sceneId, optionId, null, ms));
         Replay after = replay(content, next);
-        return new Posted(after.view, new Choice(sceneId, optionId, after.evidence.get(step).coinsAfter, ms));
+        return new Posted(after.snapshot, new Choice(sceneId, optionId, after.evidence.get(step).coinsAfter, ms));
     }
 
     private Replay replay(List<Choice> choices) {
@@ -167,7 +172,7 @@ final class GamePlayer {
             play.addAll(told);
             if (!told.isEmpty()) {
                 PlayItem last = told.get(told.size() - 1);
-                pictures.put(scene.id, new Picture(last.art, last.cast));
+                pictures.put(scene.id, new Picture(last.art(), last.cast()));
             }
             if (options.isEmpty()) continue;
 
@@ -179,7 +184,7 @@ final class GamePlayer {
                     return new OptionView(id, text(o, "text"), text(o, "think"), recall ? pictures.get(id) : null,
                             price, daysLeft(run.coins - price) - now);
                 }).toList();
-                return new Replay(view(scene, new Question(scene.id, text(s, "question"), buttons)), evidence, drifted);
+                return new Replay(snapshot(scene, new Question(scene.id, text(s, "question"), buttons)), evidence, drifted);
             }
 
             Choice row = choices.get(step);
@@ -225,7 +230,7 @@ final class GamePlayer {
             log.error("Lượt chơi không khớp nội dung: hết cảnh ở bước {} mà đã ghi {} lựa chọn", step, choices.size());
             throw new AppException(ErrorCode.PLAY_PAUSED);
         }
-        return new Replay(view(content.scenes.get(content.scenes.size() - 1), null), evidence, drifted);
+        return new Replay(snapshot(content.scenes.get(content.scenes.size() - 1), null), evidence, drifted);
     }
 
     /** Nét có tỉ lệ nghiêng cao nhất; hoà thì theo thứ tự cảnh; không nét nào nổi thì cảnh dự phòng. */
@@ -281,14 +286,32 @@ final class GamePlayer {
         if (otherwise != null) words.put("otherwise", otherwise);
     }
 
-    private View view(Scene at, Question question) {
+    private Snapshot snapshot(Scene at, Question question) {
         List<PromiseView> promises = new ArrayList<>();
         for (JsonNode p : rules.path("promises")) {
             int amount = run.promise.getOrDefault(p.path("key").asText(), 0);
             if (amount != 0) promises.add(new PromiseView(text(p, "label"), text(p, "direction"), amount));
         }
-        return new View(step, at.json.path("day").asInt(), at.chapter, coinsBefore, run.coins, daysLeft(run.coins), play, promises,
-                question == null, question);
+        return new Snapshot(step, at.json.path("day").asInt(), at.chapter, coinsBefore, run.coins, daysLeft(run.coins), play, promises,
+                question == null, question, preload(at.json.path("day").asInt()));
+    }
+
+    /** Ảnh của cả ngày đang đứng, đủ mọi nhánh nên không lộ nhánh nào sẽ xảy ra. */
+    private List<String> preload(int day) {
+        Set<String> urls = new LinkedHashSet<>();
+        for (Scene s : content.scenes) {
+            if (s.json.path("day").asInt() != day) continue;
+            List<JsonNode> beats = list(s.json.path("beats"));
+            s.json.path("options").forEach(o -> beats.addAll(list(o.path("result"))));
+            for (JsonNode beat : beats) {
+                for (JsonNode c : beat.path("cases")) {
+                    if (c.hasNonNull("art")) urls.add(url(s, c.get("art").asText()));
+                    c.path("cast").forEach(a -> urls.add(url(s, a.path("asset").asText())));
+                }
+            }
+        }
+        urls.remove(null);
+        return List.copyOf(urls);
     }
 
     /** Một ngày kiếm được 4 xu mẹ cho + công buổi gần nhất (mẹ 3, quán 6, quán lúc mất chỗ 4); chưa làm buổi nào thì lấy công phụ mẹ. */

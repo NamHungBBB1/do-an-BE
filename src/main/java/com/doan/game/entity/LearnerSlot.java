@@ -66,4 +66,7 @@ public class LearnerSlot {
 
     @Column(name = "token_version")
     private Integer tokenVersion;
+
+    @Column(name = "goal_name", length = 40)
+    private String goalName;
 }

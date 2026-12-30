@@ -3,16 +3,17 @@ package com.doan.game.service.impl;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.doan.game.DTO.response.GameRunResponse.OptionView;
+import com.doan.game.DTO.response.GameRunResponse.PlayItem;
 import com.doan.game.exception.AppException;
 import com.doan.game.exception.ErrorCode;
 import com.doan.game.service.impl.GamePlayer.Choice;
 import com.doan.game.service.impl.GamePlayer.Content;
-import com.doan.game.service.impl.GamePlayer.OptionView;
-import com.doan.game.service.impl.GamePlayer.PlayItem;
 import com.doan.game.service.impl.GamePlayer.Posted;
-import com.doan.game.service.impl.GamePlayer.View;
+import com.doan.game.service.impl.GamePlayer.Snapshot;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
@@ -50,12 +51,12 @@ class GamePlayerGoldenTest {
                 JsonNode want = JSON.readTree(line);
                 Content game = GAMES.get(want.path("game").asText());
                 List<Choice> choices = new ArrayList<>();
-                assertSame("lượt " + runs + " mở đầu", GamePlayer.replay(game, choices).view(), want.path("views").get(0));
+                assertSame("lượt " + runs + " mở đầu", GamePlayer.replay(game, choices).snapshot(), want.path("views").get(0));
                 for (JsonNode c : want.path("log")) {
                     int step = choices.size();
                     Posted p = GamePlayer.choose(game, choices, step, c.path("sceneId").asText(), c.path("optionId").asText(),
                             c.path("thinkMs").isNull() ? Integer.valueOf(-1) : (Integer) c.path("thinkMs").asInt());
-                    assertSame("lượt " + runs + " bước " + step, p.view(), want.path("views").get(step + 1));
+                    assertSame("lượt " + runs + " bước " + step, p.snapshot(), want.path("views").get(step + 1));
                     assertSame("lượt " + runs + " dòng ghi " + step, p.saved(), c);
                     choices.add(p.saved());
                 }
@@ -75,13 +76,13 @@ class GamePlayerGoldenTest {
         for (int i = from; i < from + Integer.getInteger("game.runs", 50); i++) {
             Random random = new Random(i);
             List<Choice> choices = new ArrayList<>();
-            View v = GamePlayer.replay(game, choices).view();
+            Snapshot v = GamePlayer.replay(game, choices).snapshot();
             while (!v.finished()) {
                 assertThat(v.question().options()).as("lượt %d kẹt ở %s", i, v.question().sceneId()).isNotEmpty();
                 OptionView o = v.question().options().get(random.nextInt(v.question().options().size()));
                 Posted p = GamePlayer.choose(game, choices, v.step(), v.question().sceneId(), o.id(), 4000);
                 choices.add(p.saved());
-                v = p.view();
+                v = p.snapshot();
                 assertThat(v.coins()).isNotNegative();
                 assertThat(v.coinsBefore() + v.play().stream().filter(x -> x.amount() != null).mapToInt(PlayItem::amount).sum()).isEqualTo(v.coins());
             }
@@ -93,7 +94,7 @@ class GamePlayerGoldenTest {
     @Test
     void resendIsIgnoredAndOutOfOrderIsRefused() {
         Content game = GAMES.get("seed");
-        View start = GamePlayer.replay(game, List.of()).view();
+        Snapshot start = GamePlayer.replay(game, List.of()).snapshot();
         String scene = start.question().sceneId();
         List<OptionView> options = start.question().options();
         Posted first = GamePlayer.choose(game, List.of(), 0, scene, options.get(0).id(), 4000);
@@ -101,7 +102,7 @@ class GamePlayerGoldenTest {
 
         Posted again = GamePlayer.choose(game, one, 0, scene, options.get(0).id(), 4000);
         assertThat(again.saved()).isNull();
-        assertThat(again.view()).isEqualTo(first.view());
+        assertThat(again.snapshot()).isEqualTo(first.snapshot());
 
         assertRefused(() -> GamePlayer.choose(game, one, 0, scene, options.get(1).id(), 4000), ErrorCode.PLAY_OUT_OF_SYNC); // đổi ý
         assertRefused(() -> GamePlayer.choose(game, one, 5, scene, options.get(0).id(), 4000), ErrorCode.PLAY_OUT_OF_SYNC); // nhảy bước
@@ -111,7 +112,7 @@ class GamePlayerGoldenTest {
     @Test
     void savedChoicesThatNoLongerFitPauseTheRunButCoinDriftDoesNot() {
         Content game = GAMES.get("seed");
-        View start = GamePlayer.replay(game, List.of()).view();
+        Snapshot start = GamePlayer.replay(game, List.of()).snapshot();
         Choice ok = GamePlayer.choose(game, List.of(), 0, start.question().sceneId(), start.question().options().get(0).id(), 4000).saved();
 
         assertRefused(() -> GamePlayer.replay(game, List.of(new Choice(ok.sceneId(), "NOPE", 0, null))), ErrorCode.PLAY_PAUSED);
@@ -119,7 +120,7 @@ class GamePlayerGoldenTest {
 
         GamePlayer.Replay drift = GamePlayer.replay(game, List.of(new Choice(ok.sceneId(), ok.optionId(), ok.coinsAfter() + 1, null)));
         assertThat(drift.drifted()).isTrue();
-        assertThat(drift.view().coins()).isEqualTo(GamePlayer.replay(game, List.of(ok)).view().coins());
+        assertThat(drift.snapshot().coins()).isEqualTo(GamePlayer.replay(game, List.of(ok)).snapshot().coins());
     }
 
     private static void assertRefused(org.assertj.core.api.ThrowableAssert.ThrowingCallable call, ErrorCode code) {
@@ -128,7 +129,9 @@ class GamePlayerGoldenTest {
 
     /** JS bỏ trường undefined, Java ghi null: bỏ hết null ở cả hai bên rồi so. */
     private static void assertSame(String at, Object actual, JsonNode want) throws IOException {
-        assertThat(noNulls(JSON.readTree(JSON.writeValueAsString(actual)))).as(at).isEqualTo(noNulls(want.deepCopy()));
+        JsonNode got = noNulls(JSON.readTree(JSON.writeValueAsString(actual)));
+        if (actual instanceof Snapshot) ((ObjectNode) got).remove("preload"); // bộ mẫu JS không có preload
+        assertThat(got).as(at).isEqualTo(noNulls(want.deepCopy()));
     }
 
     private static JsonNode noNulls(JsonNode n) {

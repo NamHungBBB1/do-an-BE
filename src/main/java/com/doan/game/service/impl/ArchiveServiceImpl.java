@@ -401,6 +401,7 @@ public class ArchiveServiceImpl implements ArchiveService {
         Set<UUID> window = new HashSet<>();
         releasesNewestFirst.stream().limit(keep).forEach(r -> window.add(r.getId()));
         releaseRepo.findFirstByIsCurrentTrue().ifPresent(c -> window.add(c.getId()));
+        window.addAll(itemRepo.releaseIdsWithRuns());
         return window;
     }
 

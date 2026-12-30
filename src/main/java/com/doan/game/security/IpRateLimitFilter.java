@@ -54,10 +54,13 @@ public class IpRateLimitFilter extends OncePerRequestFilter {
 
     private static final Set<String> MAIL_PATHS = Set.of(
             "/api/auth/register", "/api/auth/verify/resend", "/api/auth/password/forgot");
+    /** Khách chơi thử: mỗi lần bấm là một lần gọi nên trần rộng hơn, đếm riêng với cửa gửi mail. */
+    private static final String DEMO_PATH = "/api/play/demo";
     /** Quá số IP này thì xoá sạch bảng đếm: mất đếm một lần còn hơn phình bộ nhớ. */
     private static final int MAX_TRACKED_IPS = 50_000;
 
     private final int limit;
+    private final int demoLimit;
     private final Duration window;
     private final ObjectMapper mapper;
     private final Clock clock;
@@ -65,10 +68,12 @@ public class IpRateLimitFilter extends OncePerRequestFilter {
     private final ConcurrentHashMap<String, Deque<Long>> hits = new ConcurrentHashMap<>();
 
     public IpRateLimitFilter(@Value("${app.ratelimit.mail-per-window:30}") int limit,
+                             @Value("${app.ratelimit.demo-per-window:300}") int demoLimit,
                              @Value("${app.ratelimit.window-seconds:900}") long windowSeconds,
                              ObjectMapper mapper, Clock clock,
                              @Qualifier("corsConfigurationSource") CorsConfigurationSource cors) {
         this.limit = limit;
+        this.demoLimit = demoLimit;
         this.window = Duration.ofSeconds(windowSeconds);
         this.mapper = mapper;
         this.clock = clock;
@@ -82,7 +87,7 @@ public class IpRateLimitFilter extends OncePerRequestFilter {
     @Override
     protected boolean shouldNotFilter(HttpServletRequest req) {
         String path = UrlPathHelper.defaultInstance.getPathWithinApplication(req);
-        return !"POST".equals(req.getMethod()) || !MAIL_PATHS.contains(path);
+        return !"POST".equals(req.getMethod()) || !(MAIL_PATHS.contains(path) || DEMO_PATH.equals(path));
     }
 
     @Override
@@ -93,18 +98,19 @@ public class IpRateLimitFilter extends OncePerRequestFilter {
             chain.doFilter(req, res);
             return;
         }
+        boolean demo = DEMO_PATH.equals(UrlPathHelper.defaultInstance.getPathWithinApplication(req));
         long now = clock.millis();
         if (hits.size() > MAX_TRACKED_IPS) {
             hits.clear();
         }
-        Deque<Long> q = hits.computeIfAbsent(ip, k -> new ArrayDeque<>());
+        Deque<Long> q = hits.computeIfAbsent(demo ? "demo " + ip : ip, k -> new ArrayDeque<>());
         boolean allowed;
         synchronized (q) {
             long cutoff = now - window.toMillis();
             while (!q.isEmpty() && q.peekFirst() < cutoff) {
                 q.pollFirst();
             }
-            allowed = q.size() < limit;
+            allowed = q.size() < (demo ? demoLimit : limit);
             if (allowed) {
                 q.addLast(now);
             }

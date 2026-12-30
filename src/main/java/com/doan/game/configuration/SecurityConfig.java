@@ -100,6 +100,7 @@ public class SecurityConfig {
                 // Cổng của TRẺ: token typ=SLOT (sub là id slot). Kiểm theo typ chứ không theo
                 // scope CHILD (G-07): một tài khoản người lớn lỡ được cấp vai CHILD cũng không
                 // lọt vào đây với sub là accountId.
+                .requestMatchers(HttpMethod.POST, "/api/play/demo").permitAll() // khách chơi thử ngày 1, giới hạn ở IpRateLimitFilter
                 .requestMatchers("/api/play/**").hasAuthority("TYP_SLOT")
                 // Dashboard người học cùng cửa với /api/play — token người lớn rơi vào 403/3004 (Hưng chốt 08/10).
                 .requestMatchers("/api/learner/**").hasAuthority("TYP_SLOT")

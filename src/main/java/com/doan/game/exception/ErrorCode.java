@@ -133,6 +133,8 @@ public enum ErrorCode {
     PLAY_OUT_OF_SYNC(7005, "Game đã đi tiếp ở nơi khác — tải lại chỗ đang chơi", HttpStatus.CONFLICT),
     PLAY_OPTION_UNAVAILABLE(7006, "Lựa chọn này không có hoặc không đủ xu", HttpStatus.BAD_REQUEST),
     PLAY_PAUSED(7007, "Game đang tạm dừng để kiểm tra", HttpStatus.CONFLICT),
+    PLAY_GOAL_REQUIRED(7008, "Nhờ ba mẹ hoặc thầy cô đặt món mục tiêu cho em trước nhé", HttpStatus.CONFLICT),
+    PLAY_GOAL_LOCKED(7009, "Bé đã bắt đầu chơi nên không đổi được món mục tiêu", HttpStatus.CONFLICT),
 
     // 8xxx — quiz hai kiểu (quiz.md v2, Hưng chốt 16/10).
     QUIZ_NOT_FOUND(8001, "Không có đề này, hoặc đề chưa phát hành / không thuộc lớp của bạn",

@@ -7,6 +7,11 @@ import com.doan.game.DTO.request.ChapterBatchRequest;
 import com.doan.game.exception.AppException;
 import com.doan.game.exception.ErrorCode;
 import com.doan.game.service.PlayService;
+import com.doan.game.service.impl.GameRunService;
+import com.doan.game.DTO.request.GameChoiceRequest;
+import com.doan.game.DTO.request.GameDemoRequest;
+import com.doan.game.DTO.response.GameRunResponse;
+import jakarta.validation.Valid;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -43,6 +48,31 @@ public class PlayController {
 
     private final PlayService playService;
     private final ObjectMapper objectMapper;
+    private final GameRunService gameRunService;
+
+    /** Bắt đầu game 14 ngày. Đã có lượt thì trả lượt đó. */
+    @PostMapping("/run")
+    public ApiResponse<GameRunResponse> startRun(@AuthenticationPrincipal Jwt jwt) {
+        return ApiResponse.ok(gameRunService.start(currentSlotId(jwt)));
+    }
+
+    /** Bé đang ở đâu; result null khi chưa bắt đầu. Gọi khi mở game và mỗi khi có mạng lại. */
+    @GetMapping("/run")
+    public ApiResponse<GameRunResponse> currentRun(@AuthenticationPrincipal Jwt jwt) {
+        return ApiResponse.ok(gameRunService.current(currentSlotId(jwt)));
+    }
+
+    /** Bé bấm một nút. Gửi lại y nguyên thì vô hại. */
+    @PostMapping("/choice")
+    public ApiResponse<GameRunResponse> choose(@AuthenticationPrincipal Jwt jwt, @Valid @RequestBody GameChoiceRequest req) {
+        return ApiResponse.ok(gameRunService.choose(currentSlotId(jwt), req));
+    }
+
+    /** Khách chơi thử ngày 1, không cần đăng nhập, không lưu gì. */
+    @PostMapping("/demo")
+    public ApiResponse<GameRunResponse> demo(@Valid @RequestBody GameDemoRequest req) {
+        return ApiResponse.ok(gameRunService.demo(req));
+    }
 
     /**
      * Cuối chương gửi đúng một lô; giữa chương không gửi gì. Gửi lại vô hại. Hai dạng chạy song song (play-v2 mục 11): có trường
