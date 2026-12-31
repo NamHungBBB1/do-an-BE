@@ -67,6 +67,7 @@ class GameReportFlowTest extends GameFlowBase {
         assertThat(playing.path("state").asText()).isEqualTo("PLAYING");
         assertThat(playing.path("day").asInt()).isEqualTo(1);
         assertThat(playing.has("sections")).as("đang chơi thì không lộ mục nào").isFalse();
+        assertThat(playing.has("coins")).isFalse();
 
         play(slot, 7);
         JsonNode rule = report(slot).result();
@@ -76,6 +77,31 @@ class GameReportFlowTest extends GameFlowBase {
         assertThat(rule.path("finishedAt").isMissingNode()).isFalse();
         assertThat(rule.path("overall").path("text").asText()).isNotBlank();
         assertThat(rule.path("sections")).isNotEmpty();
+        JsonNode coins = rule.path("coins");
+        assertThat(coins.path("goal").asInt()).isEqualTo(100);
+        assertThat(coins.path("days")).hasSize(14);
+        JsonNode wallet = child(get("/api/play/wallet")).result();
+        List<JsonNode> lines = new ArrayList<>();
+        for (int i = 0, before = 0; i < 14; i++) {
+            JsonNode d = coins.path("days").get(i);
+            int day = i + 1;
+            assertThat(d.path("day").asInt()).isEqualTo(day);
+            assertThat(d.path("end").asInt()).as("ngày " + day).isEqualTo(before + d.path("in").asInt() - d.path("out").asInt());
+            before = d.path("end").asInt();
+            int in = 0;
+            for (JsonNode line : d.path("lines")) {
+                assertThat(line.path("day").asInt()).isEqualTo(day);
+                assertThat(line.path("title").asText()).isNotBlank();
+                in += Math.max(line.path("amount").asInt(), 0);
+                lines.add(line);
+            }
+            assertThat(d.path("in").asInt()).isEqualTo(in);
+            if (!d.path("lines").isEmpty()) {
+                assertThat(d.path("lines").get(d.path("lines").size() - 1).path("balanceAfter").asInt()).isEqualTo(before);
+            }
+        }
+        assertThat((JsonNode) json.valueToTree(lines)).as("gộp các ngày lại là đúng sổ ví").isEqualTo(wallet.path("lines"));
+        assertThat(coins.path("days").get(13).path("end").asInt()).isEqualTo(wallet.path("coins").asInt());
         assertThat(rule.toString()).doesNotContain("ASSET_BASE", "{you}", "aiJob", "thinkMs", "\"signal\"");
         Set<Integer> ids = new HashSet<>();
         rule.path("cards").forEach(c -> ids.add(c.path("id").asInt()));

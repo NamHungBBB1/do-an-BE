@@ -44,6 +44,7 @@ public class ReportServiceImpl implements ReportService {
     private final GameRunRepository runRepo;
     private final ClassReportRepository classRepo;
     private final ReportStore store;
+    private final GameRunService games;
     private final TransactionTemplate tx;
 
     /** {@code runId} chỉ có khi đã chơi xong 14 ngày. */
@@ -61,14 +62,14 @@ public class ReportServiceImpl implements ReportService {
         });
         Seat seat = found.seat;
         var learner = new LearnerReportResponse.Learner(seat.slotId, seat.displayName);
-        if (seat.runId == null) return new LearnerReportResponse(seat.state, learner, seat.day, null, null, null, null, null);
+        if (seat.runId == null) return new LearnerReportResponse(seat.state, learner, seat.day, null, null, null, null, null, null);
 
         Stored report = store.learner(seat.runId);
         Facts f = report.facts();
         return new LearnerReportResponse(report.state(), learner, seat.day, seat.finishedAt, overall(report, found.you),
                 sections(report, found.you), f.cards().stream().map(c -> card(c, found.you)).toList(),
                 f.remembered() == null ? null : new LearnerReportResponse.Remembered(f.remembered().card(), f.remembered().again(),
-                        fill(f.remembered().ask(), found.you)));
+                        fill(f.remembered().ask(), found.you)), games.coins(seat.runId));
     }
 
     @Override
